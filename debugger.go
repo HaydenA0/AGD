@@ -76,8 +76,8 @@ type session struct {
 	// Guarded by debugger.mu.
 	frame    int    // the stack frame on screen
 	thread   int    // the thread that stopped
-	action   string // what the user asked for last: next, stepIn or continue
-	request  string // the last request sent to resume, which can also be stepOut
+	action   string // what the user asked for last: next, stepIn, stepOut or continue
+	request  string // the last request sent to resume, which agd may have added
 	stepStop string // address of the last stop, if a step ended on a breakpoint
 	skipTo   string // file of the skip target, while it replaces the breakpoints
 }
@@ -368,10 +368,10 @@ func (d *debugger) setSkipTarget(s *session, target string, line int) error {
 	return err
 }
 
-// resume continues a stopped program. action is "next" (step over), "stepIn"
-// or "continue". For "continue", a target makes the program run to that line.
+// resume continues a stopped program. action is "next" (step over), "stepIn",
+// "stepOut" or "continue". For "continue", a target makes the program run to that line.
 func (d *debugger) resume(action, target string, line int) error {
-	if action != "next" && action != "stepIn" && action != "continue" {
+	if action != "next" && action != "stepIn" && action != "stepOut" && action != "continue" {
 		return fmt.Errorf("unknown action %q", action)
 	}
 	// Marking the program as running first makes a second click fail here.
@@ -488,7 +488,7 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 			next = "continue"
 		case depth > 0: // inside a library function
 			next = "stepOut"
-		case request == "stepOut": // back in the middle of the line, so finish the step
+		case request == "stepOut" && action != "stepOut": // back in the middle of the line, so finish the step
 			next = action
 		}
 		if next != "" {

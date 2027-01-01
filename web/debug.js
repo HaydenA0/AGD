@@ -6,8 +6,10 @@ function startDebugUI(editor) {
   const runButton = document.getElementById("run");
   const nextButton = document.getElementById("next");
   const stepInButton = document.getElementById("step-in");
+  const stepOutButton = document.getElementById("step-out");
   const continueButton = document.getElementById("continue");
   const stopButton = document.getElementById("stop");
+  const resumeButtons = [nextButton, stepInButton, stepOutButton, continueButton];
   const statusText = document.getElementById("status");
   const variables = createVariablesTable(
     document.getElementById("variables"), document.getElementById("variables-title"));
@@ -79,9 +81,7 @@ function startDebugUI(editor) {
     state = next;
     runButton.disabled = state.status !== "idle";
     stopButton.disabled = state.status === "idle";
-    for (const button of [nextButton, stepInButton, continueButton]) {
-      button.disabled = state.status !== "stopped";
-    }
+    for (const button of resumeButtons) button.disabled = state.status !== "stopped";
     variables.setRunning(state.status === "running");
     statusText.textContent = statusText.title = state.message;
     if (outputPanel.textContent !== state.output) {
@@ -142,7 +142,7 @@ function startDebugUI(editor) {
   };
 
   async function resume(action, target) {
-    for (const button of [nextButton, stepInButton, continueButton]) button.disabled = true;
+    for (const button of resumeButtons) button.disabled = true;
     variables.cancel();
     lookup.cancel();
     try {
@@ -154,12 +154,11 @@ function startDebugUI(editor) {
     } catch (err) {
       variables.resumeFailed();
       lookup.setActive(true);
-      for (const button of [nextButton, stepInButton, continueButton]) {
-        button.disabled = state.status !== "stopped";
-      }
+      for (const button of resumeButtons) button.disabled = state.status !== "stopped";
       statusText.textContent = statusText.title = err.message;
     }
   }
+  stepOutButton.onclick = () => resume("stepOut");
   nextButton.onclick = () => resume("next");
   stepInButton.onclick = () => resume("stepIn");
   continueButton.onclick = () => resume("continue", skipTarget);

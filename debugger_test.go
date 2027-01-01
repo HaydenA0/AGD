@@ -410,6 +410,27 @@ fn main() {
 	}
 }
 
+func TestStepOut(t *testing.T) {
+	t.Parallel()
+	dbg := build(t, "main.c", stepSource, "gcc", "-g", "-O0")
+	if err := dbg.start("prog", map[string][]int{"main.c": {3, 4}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, dbg, "stopped")
+	resumeTo(t, dbg, 4, "next", "", 0) // onto a breakpoint
+	if state := resumeTo(t, dbg, 9, "stepOut", "", 0); state.Function != "main" {
+		t.Errorf("stepped out to %s", state.Function)
+	}
+	resumeTo(t, dbg, 12, "continue", "main.c", 12)
+	resumeTo(t, dbg, 3, "stepIn", "", 0)
+	resumeTo(t, dbg, 4, "stepOut", "", 0) // a breakpoint comes first
+	resumeTo(t, dbg, 12, "stepOut", "", 0)
+	if err := dbg.resume("stepOut", "", 0); err != nil { // out of main
+		t.Fatal(err)
+	}
+	waitFor(t, dbg, "idle")
+}
+
 func TestRunToExit(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", cSource, "gcc", "-O0") // no debug info
