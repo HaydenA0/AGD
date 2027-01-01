@@ -5,6 +5,10 @@ const number = (n) => n.toLocaleString("en-US");
 const many = (n, word) => `${number(n)} ${word}${n === 1 ? "" : "s"}`;
 const formatBytes = (n) => n < 1000 ? many(n, "byte") : n < 1e6 ? `${(n / 1e3).toPrecision(3)} KB` : n < 1e9 ? `${(n / 1e6).toPrecision(3)} MB` : `${number(Math.round(n / 1e8) / 10)} GB`;
 
+// Small parts must not become 0%, nor almost all of them 100%.
+const formatPart = (part) => part > 0 && part < 0.01 ? "<1%" : part < 1 && part > 0.99 ? ">99%" : `${Math.round(100 * part)}%`;
+const formatReturned = (r) => r.certain ? `returned ${r.value} ${formatPart(r.count / r.of)}` : `returned ${r.value} early ${formatPart(r.count / r.of)}`;
+
 // What threads waited for, as the server names it.
 const waitingFor = (waits) => waits.for === "a pause" ? "sleeping" : `waiting for ${waits.for}`;
 // A function and a line in it. A thread can begin with a closure, without a name.

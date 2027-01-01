@@ -105,10 +105,11 @@ async function startDebugUI(editor) {
   }
 
   // The text behind a line. Functions also have the calls and allocations.
-  function formatTiming({ ms, percent, samples, calls, allocations, allocatingMs = 0 }, isFunction, average) {
+  function formatTiming({ ms, percent, samples, calls, allocations, allocatingMs = 0, returned }, isFunction, average) {
     const parts = [];
     if (samples) parts.push(`${formatMs(ms, average)} (${percent < 1 ? "<1" : Math.round(percent)}%)`);
     if (isFunction && calls) parts.push(many(calls, "call"));
+    if (isFunction && returned) parts.push(formatReturned(returned));
     if (isFunction && allocations) {
       const time = allocatingMs >= (average ? 0.00005 : 0.5) ? ` (${formatMs(allocatingMs, average)})` : "";
       parts.push(many(allocations.count, "alloc") + time);
@@ -162,7 +163,8 @@ async function startDebugUI(editor) {
   }
 
   // Everything about a line, for when the mouse is over it.
-  function describeLine({ ms, samples, calls, runs, allocations, allocatingMs = 0, before, earlier, waits }, average) {
+  function describeLine(t, average) {
+    const { ms, samples, calls, runs, allocations, allocatingMs = 0, before, earlier, waits, returned, conditions = [] } = t;
     const text = [];
     if (calls) {
       text.push(`Called **${number(calls)}** ${calls === 1 ? "time" : "times"}${samples && calls > 1 ? `, about ${formatEach(ms / calls)} each` : ""}`);
@@ -171,6 +173,11 @@ async function startDebugUI(editor) {
       if (runs.most > runs.count) text.push(`A part of this line ran **${number(runs.most)}** ${runs.most === 1 ? "time" : "times"}`);
     }
     if (samples) text.push(`Took ${formatMs(ms, average)}`);
+    if (returned) {
+      const rest = returned.certain ? "" : ". The other calls returned the result of an expression, which can be the same";
+      text.push(`Returned ${returned.value} **${number(returned.count)}** times, ${formatPart(returned.count / returned.of)} of the calls${rest}`);
+    }
+    for (const c of conditions) text.push(`The if was true **${formatPart(c.true / c.of)}** of the time, ${number(c.true)} of ${number(c.of)}`);
     if (waits) text.push(...describeWaits(waits));
     if (allocations) {
       const grown = allocations.grown ? `, ${number(allocations.grown)} of them to resize existing memory` : "";

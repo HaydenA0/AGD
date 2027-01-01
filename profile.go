@@ -36,6 +36,8 @@ type timing struct {
 	Calls        uint64       `json:"calls,omitempty"`        // of a function, in one run; 0 if unknown
 	Allocations  *allocations `json:"allocations,omitempty"`  // in one run; nil if there are none, or unknown
 	Runs         *lineRuns    `json:"runs,omitempty"`         // of a line; nil if unknown
+	Returned     *returned    `json:"returned,omitempty"`     // by a function; nil if unknown
+	Conditions   []condition  `json:"conditions,omitempty"`   // the ifs that begin on a line
 	Waits        *waits       `json:"waits,omitempty"`        // nil if there are none, or unknown
 	IsFunction   bool         `json:"function,omitempty"`
 	Before       *comparison  `json:"before,omitempty"`  // nil if there is nothing to compare with
@@ -793,15 +795,15 @@ func (p *profile) details(path string) (functions, all []timing) {
 	}
 	if c := p.counts.code; c != nil {
 		for line, f := range isFunction {
-			f.Calls = c.calls[path][line]
+			f.Calls, f.Returned = c.calls[path][line], c.returned[path][line]
 			isFunction[line] = f
 		}
 		for line, runs := range c.lines[path] {
 			if _, ok := isFunction[line]; !ok {
 				l := lines[line]
-				l.Line, l.Runs = line, &runs
+				l.Line, l.Runs, l.Conditions = line, &runs, c.conditions[path][line]
 				if runs.isFunction { // without samples
-					l.Calls, l.Runs, l.IsFunction = c.calls[path][line], nil, true
+					l.Calls, l.Returned, l.Runs, l.IsFunction = c.calls[path][line], c.returned[path][line], nil, true
 				}
 				lines[line] = l
 			}

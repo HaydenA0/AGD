@@ -82,6 +82,7 @@ function createHotspots(jump) {
         row.style.setProperty("--part", `${100 * f.percent / most}%`);
         const details = [`${f.path}:${f.line}`];
         if (f.calls) details.push(many(f.calls, "call"));
+        if (f.returned) details.push(formatReturned(f.returned));
         if (f.allocations) details.push(many(f.allocations.count, "alloc"));
         if (f.inside) details.push(`${Math.round(f.insidePercent)}% in ${f.inside}`);
         const head = element("span", "head");

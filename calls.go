@@ -43,6 +43,9 @@ esac
 type codeCounts struct {
 	calls map[string]map[int]uint64 // by the line where the function or closure begins
 	lines map[string]map[int]lineRuns
+
+	returned   map[string]map[int]*returned // the same as calls
+	conditions map[string]map[int][]condition
 }
 
 // lineRuns is how often the code at the beginning of a line ran, and the most
@@ -368,7 +371,7 @@ func readCountedFunction(data []byte, names []string) (countedFunction, error) {
 func (t *counterTable) counts(counters []byte, folder string) *codeCounts {
 	// A generic function is there once for every type, with the same regions.
 	regions := map[string]map[span]uint64{}
-	result := &codeCounts{map[string]map[int]uint64{}, map[string]map[int]lineRuns{}}
+	result := &codeCounts{map[string]map[int]uint64{}, map[string]map[int]lineRuns{}, map[string]map[int]*returned{}, map[string]map[int][]condition{}}
 	entries := map[string]map[int]span{}
 	for _, f := range t.functions {
 		path, err := filepath.Rel(folder, f.file)
@@ -403,6 +406,7 @@ func (t *counterTable) counts(counters []byte, folder string) *codeCounts {
 		}
 		if source, err := os.ReadFile(filepath.Join(folder, path)); err == nil {
 			result.lines[path] = runsOfLines(source, counts)
+			result.returned[path], result.conditions[path] = decisions(source, counts, result.calls[path])
 		}
 	}
 	return result

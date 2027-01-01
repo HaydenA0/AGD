@@ -661,3 +661,102 @@ fn main() {
 		t.Errorf("%+v", state)
 	}
 }
+
+func TestDecisions(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dbg := cargoProject(t, "Cargo.toml", manifest("deciding", ""), "src/main.rs", `fn hit(n: u32) -> bool {
+    for axis in 0..3 {
+        if n % 10 == axis {
+            return false; // "}" and return true
+        }
+    }
+    true
+}
+
+fn computed(n: u32) -> bool {
+    if n < 25 { return false; }
+    n % 2 == 0
+}
+
+fn find(n: u32) -> Option<u32> {
+    let big = (0..n).any(|x| { if x > 1000 { return true; } false });
+    if big { return None }
+    if n % 4 == 0 {
+        return Some(n + 1);
+    }
+    None
+}
+
+fn parse(text: &str) -> Result<u32, String> {
+    let n: u32 = text.parse().map_err(|_| "x".to_string())?;
+    if n == 7 && text != "é{" { return Err(format!("no {n}")); }
+    Ok(n)
+}
+
+fn number(n: u32) -> u32 { if n > 90 { 1 } else { 2 } }
+
+fn main() {
+    let mut sum = 0;
+    for n in 0..100 {
+        if hit(n) {
+            sum += 1;
+        } else if computed(n) {
+            sum += 2;
+        }
+        sum += find(n).unwrap_or(0) + number(n);
+        sum += parse(if n < 60 { "7" } else { "8" }).unwrap_or(0);
+    }
+    println!("{sum}");
+}
+`)
+	targets, err := cargoTargets(dbg.folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dbg.startProfile("", &targets[0], nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, dbg, "idle")
+	root, _ := os.OpenRoot(dbg.folder)
+	defer root.Close()
+	details := dbg.profileOf(root, "src/main.rs").Details
+	// computed gets the 30 that are not hit, of which 9 are below 25.
+	for line, want := range map[int]*returned{
+		1:  {"false", 30, 100, true},
+		10: {"false", 9, 30, false},
+		15: {"None", 75, 100, true},
+		24: {"Err", 60, 100, true},
+		30: nil,
+		32: nil,
+	} {
+		if got := lineOf(details, line).Returned; (got == nil) != (want == nil) || got != nil && *got != *want {
+			t.Errorf("line %d returned %+v, want %+v", line, got, want)
+		}
+	}
+	for line, want := range map[int]condition{
+		3:  {30, 270},
+		11: {9, 30},
+		17: {0, 100},
+		18: {25, 100},
+		26: {60, 100},
+		35: {70, 100},
+		37: {14, 30},
+	} {
+		if got := lineOf(details, line).Conditions; len(got) != 1 || got[0] != want {
+			t.Errorf("the if on line %d: %+v, want %+v", line, got, want)
+		}
+	}
+}
+
+func TestBlankTexts(t *testing.T) {
+	for source, want := range map[string]string{
+		`a("}\"", '{', '\'', b'x') // }`:           `a("   ", ' ', '  ', b' ')     `,
+		`/* a /* b */ c */ r#"x " }"# &'a str`:     `                  r#"     "# &'a str`,
+		"\"é\n{\" '€' \"open":                      "\"  \n \" '   ' \"    ",
+		"match c { '\\u{7d}' => 1 } // a\nif b {}": "match c { '      ' => 1 }     \nif b {}",
+	} {
+		if got := blankTexts(source); got != want {
+			t.Errorf("%q: %q, want %q", source, got, want)
+		}
+	}
+}
