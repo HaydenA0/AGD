@@ -103,7 +103,7 @@ func waitFor(t *testing.T, dbg *debugger, status string) debugState {
 	t.Helper()
 	changed, cancel := dbg.watch()
 	defer cancel()
-	timeout := time.After(10 * time.Second)
+	timeout := time.After(30 * time.Second) // a profile runs the program several times
 	for {
 		state := dbg.snapshot()
 		if state.Status == status {

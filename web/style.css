@@ -314,6 +314,7 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 .monaco-editor .time.warm { color: #d0a860; }
 .monaco-editor .time.hot { color: #ff9d5c; }
 .monaco-editor .time.waiting { color: #7ab8ff; }
+.monaco-editor .time.missed { color: #c995e0; }
 .monaco-editor .time.better { color: #6fd08c; }
 .monaco-editor .time.worse { color: #f48771; }
 .breakpoint { cursor: pointer; }

@@ -19,6 +19,7 @@ type hotFunction struct {
 	Samples       int          `json:"samples"`
 	Calls         uint64       `json:"calls,omitempty"`
 	Allocations   *allocations `json:"allocations,omitempty"`
+	Misses        *misses      `json:"misses,omitempty"`
 	Returned      *returned    `json:"returned,omitempty"`
 	Inside        string       `json:"inside,omitempty"` // the library function that took most of it
 	InsidePercent float64      `json:"insidePercent,omitempty"`
@@ -157,6 +158,9 @@ func (d *debugger) hotspots(root *os.Root) hotspots {
 		f := &result.Functions[i]
 		if c := p.counts.code; c != nil {
 			f.Calls, f.Returned = c.calls[f.Path][f.Line], c.returned[f.Path][f.Line]
+		}
+		if m := p.counts.misses; m != nil {
+			f.Misses = m.functions[sourceLine{f.Path, f.Line}]
 		}
 		if a := p.counts.allocations; a != nil {
 			if count, ok := a.functions[sourceLine{f.Path, f.Line}]; ok {

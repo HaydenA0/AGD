@@ -83,6 +83,8 @@ function createHotspots(jump) {
         const details = [`${f.path}:${f.line}`];
         if (f.calls) details.push(many(f.calls, "call"));
         if (f.returned) details.push(formatReturned(f.returned));
+        if (f.misses?.branchesMatter) details.push(`${formatPart(Math.min(1, f.misses.mispredicted / f.misses.branches))} of branches mispredicted`);
+        if (f.misses?.memoryMatters) details.push(`${formatCount(f.misses.memory)} loads from RAM`);
         if (f.allocations) details.push(many(f.allocations.count, "alloc"));
         if (f.inside) details.push(`${Math.round(f.insidePercent)}% in ${f.inside}`);
         const head = element("span", "head");

@@ -48,8 +48,9 @@ type ring struct {
 }
 
 type sampler struct {
-	rings []ring
-	lost  uint64
+	rings  []ring
+	record [1 << 16]byte // to read one
+	lost   uint64
 	// Whether the program has started a thread
 	threads bool
 
@@ -107,22 +108,30 @@ func killStopped(cmd *exec.Cmd) {
 	cmd.Wait()
 }
 
-// startSampled starts the command and samples it from its first instruction.
-// shortest is for repeated runs, see sampler, or 0.
-func startSampled(cmd *exec.Cmd, shortest time.Duration) (*sampler, error) {
+// startMeasured starts the command, and lets open begin to measure it before its
+// first instruction.
+func startMeasured(cmd *exec.Cmd, open func(pid int) error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := startStopped(cmd); err != nil {
-		return nil, err
+		return err
 	}
-	s := &sampler{shortest: shortest}
-	err := s.open(cmd.Process.Pid)
+	err := open(cmd.Process.Pid)
 	if err == nil {
 		err = syscall.PtraceDetach(cmd.Process.Pid)
 	}
 	if err != nil {
-		s.close()
 		killStopped(cmd)
+	}
+	return err
+}
+
+// startSampled starts the command and samples it from its first instruction.
+// shortest is for repeated runs, see sampler, or 0.
+func startSampled(cmd *exec.Cmd, shortest time.Duration) (*sampler, error) {
+	s := &sampler{shortest: shortest}
+	if err := startMeasured(cmd, s.open); err != nil {
+		s.close()
 		return nil, err
 	}
 	return s, nil
@@ -199,10 +208,39 @@ func (s *sampler) open(pid int) error {
 		little.PutUint64(attributes[24:], 1<<1|1<<4|1<<12|1<<13)
 		little.PutUint32(attributes[88:], stackSize/2) // as there are more samples
 	}
-	online, err := os.ReadFile("/sys/devices/system/cpu/online")
+	cpus, err := onlineCPUs()
 	if err != nil {
 		return err
 	}
+	for _, cpu := range cpus {
+		if s.shortest > 0 {
+			little.PutUint64(attributes[16:], uint64(s.shortest)+rand.Uint64N(2*uint64(s.shortest)))
+		}
+		fd, _, errno := syscall.Syscall6(syscall.SYS_PERF_EVENT_OPEN, uintptr(unsafe.Pointer(&attributes[0])),
+			uintptr(pid), uintptr(cpu), ^uintptr(0), 8 /* close on exec */, 0)
+		if errno == syscall.EACCES || errno == syscall.EPERM {
+			return errors.New("the kernel doesn't allow profiling. It needs /proc/sys/kernel/perf_event_paranoid to be 2 or lower")
+		} else if errno == syscall.EINVAL && s.shortest > 0 {
+			return errors.New("repeating needs Linux 6.12 or later")
+		} else if errno != 0 {
+			return fmt.Errorf("the kernel can't profile: %w", errno)
+		}
+		memory, err := syscall.Mmap(int(fd), 0, os.Getpagesize()+ringSize, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+		if err != nil {
+			syscall.Close(int(fd))
+			return fmt.Errorf("no memory for the samples: %w", err)
+		}
+		s.rings = append(s.rings, ring{int(fd), memory})
+	}
+	return nil
+}
+
+func onlineCPUs() ([]int, error) {
+	online, err := os.ReadFile("/sys/devices/system/cpu/online")
+	if err != nil {
+		return nil, err
+	}
+	var cpus []int
 	for part := range strings.SplitSeq(strings.TrimSpace(string(online)), ",") { // such as 0-3,6
 		from, to, isRange := strings.Cut(part, "-")
 		if !isRange {
@@ -211,30 +249,13 @@ func (s *sampler) open(pid int) error {
 		first, err := strconv.Atoi(from)
 		last, err2 := strconv.Atoi(to)
 		if err := errors.Join(err, err2); err != nil {
-			return err
+			return nil, err
 		}
 		for cpu := first; cpu <= last; cpu++ {
-			if s.shortest > 0 {
-				little.PutUint64(attributes[16:], uint64(s.shortest)+rand.Uint64N(2*uint64(s.shortest)))
-			}
-			fd, _, errno := syscall.Syscall6(syscall.SYS_PERF_EVENT_OPEN, uintptr(unsafe.Pointer(&attributes[0])),
-				uintptr(pid), uintptr(cpu), ^uintptr(0), 8 /* close on exec */, 0)
-			if errno == syscall.EACCES || errno == syscall.EPERM {
-				return errors.New("the kernel doesn't allow profiling. It needs /proc/sys/kernel/perf_event_paranoid to be 2 or lower")
-			} else if errno == syscall.EINVAL && s.shortest > 0 {
-				return errors.New("repeating needs Linux 6.12 or later")
-			} else if errno != 0 {
-				return fmt.Errorf("the kernel can't profile: %w", errno)
-			}
-			memory, err := syscall.Mmap(int(fd), 0, os.Getpagesize()+ringSize, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
-			if err != nil {
-				syscall.Close(int(fd))
-				return fmt.Errorf("no memory for the samples: %w", err)
-			}
-			s.rings = append(s.rings, ring{int(fd), memory})
+			cpus = append(cpus, cpu)
 		}
 	}
-	return nil
+	return cpus, nil
 }
 
 func (s *sampler) close() {
@@ -248,30 +269,14 @@ func (s *sampler) close() {
 // read passes on the samples that have arrived.
 func (s *sampler) read(each func(*sample)) {
 	var one sample
-	record := make([]byte, 1<<16)
 	for _, r := range s.rings {
-		head := (*uint64)(unsafe.Pointer(&r.memory[1024]))
-		tail := (*uint64)(unsafe.Pointer(&r.memory[1032]))
-		data := r.memory[os.Getpagesize():]
-		end := atomic.LoadUint64(head)
-		for at := *tail; at < end; {
-			start := at % ringSize
-			size := uint64(binary.LittleEndian.Uint16(data[start+6:]))
-			if size < 8 {
-				break
-			}
-			// A record can continue at the beginning of the buffer.
-			n := copy(record[:size], data[start:])
-			copy(record[n:size], data)
-			at += size
-			atomic.StoreUint64(tail, at)
-			body := record[8:size]
-			switch binary.LittleEndian.Uint32(record) {
-			case 2: // PERF_RECORD_LOST: id, count
+		r.read(&s.record, func(kind uint32, body []byte) {
+			switch kind {
+			case recordLost: // id, count
 				s.lost += binary.LittleEndian.Uint64(body[8:])
-			case 7: // PERF_RECORD_FORK: pid, parent pid; also for threads
+			case recordFork: // pid, parent pid; also for threads
 				s.threads = s.threads || binary.LittleEndian.Uint32(body) == binary.LittleEndian.Uint32(body[4:])
-			case 9: // PERF_RECORD_SAMPLE
+			case recordSample:
 				one.time = samplePeriod
 				if s.shortest > 0 {
 					one.time = weight(time.Duration(binary.LittleEndian.Uint64(body[8:])), s.shortest)
@@ -281,7 +286,32 @@ func (s *sampler) read(each func(*sample)) {
 					each(&one)
 				}
 			}
+		})
+	}
+}
+
+// PERF_RECORD_LOST, _FORK and _SAMPLE
+const recordLost, recordFork, recordSample = 2, 7, 9
+
+// read passes on the records that have arrived. They are only valid during the
+// callback, and are kept in record.
+func (r ring) read(record *[1 << 16]byte, each func(kind uint32, body []byte)) {
+	head := (*uint64)(unsafe.Pointer(&r.memory[1024]))
+	tail := (*uint64)(unsafe.Pointer(&r.memory[1032]))
+	data := r.memory[os.Getpagesize():]
+	end := atomic.LoadUint64(head)
+	for at := *tail; at < end; {
+		start := at % ringSize
+		size := uint64(binary.LittleEndian.Uint16(data[start+6:]))
+		if size < 8 {
+			break
 		}
+		// A record can continue at the beginning of the buffer.
+		n := copy(record[:size], data[start:])
+		copy(record[n:size], data)
+		at += size
+		atomic.StoreUint64(tail, at)
+		each(binary.LittleEndian.Uint32(record[:]), record[8:size])
 	}
 }
 

@@ -5,6 +5,8 @@ const number = (n) => n.toLocaleString("en-US");
 const many = (n, word) => `${number(n)} ${word}${n === 1 ? "" : "s"}`;
 const formatBytes = (n) => n < 1000 ? many(n, "byte") : n < 1e6 ? `${(n / 1e3).toPrecision(3)} KB` : n < 1e9 ? `${(n / 1e6).toPrecision(3)} MB` : `${number(Math.round(n / 1e8) / 10)} GB`;
 
+// 1,234,567 as 1.2 million, for what is only estimated.
+const formatCount = (n) => n >= 1e9 ? `${(n / 1e9).toPrecision(2)} billion` : n >= 1e6 ? `${n >= 1e8 ? Math.round(n / 1e6) : (n / 1e6).toPrecision(2)} million` : n >= 1e4 ? `${number(Math.round(n / 1000))} thousand` : number(Math.round(n));
 // Small parts must not become 0%, nor almost all of them 100%.
 const formatPart = (part) => part > 0 && part < 0.01 ? "<1%" : part < 1 && part > 0.99 ? ">99%" : `${Math.round(100 * part)}%`;
 const formatReturned = (r) => r.certain ? `returned ${r.value} ${formatPart(r.count / r.of)}` : `returned ${r.value} early ${formatPart(r.count / r.of)}`;

@@ -36,6 +36,7 @@ type timing struct {
 	Calls        uint64       `json:"calls,omitempty"`        // of a function, in one run; 0 if unknown
 	Allocations  *allocations `json:"allocations,omitempty"`  // in one run; nil if there are none, or unknown
 	Runs         *lineRuns    `json:"runs,omitempty"`         // of a line; nil if unknown
+	Misses       *misses      `json:"misses,omitempty"`       // the same
 	Returned     *returned    `json:"returned,omitempty"`     // by a function; nil if unknown
 	Conditions   []condition  `json:"conditions,omitempty"`   // the ifs that begin on a line
 	Waits        *waits       `json:"waits,omitempty"`        // nil if there are none, or unknown
@@ -74,6 +75,7 @@ type profile struct {
 type runCounts struct {
 	allocations *allocationCounts // nil until they are counted
 	code        *codeCounts       // the same
+	misses      *missCounts       // the same, or if the program is too short
 	waits       *waitTimes        // the same, or if the program has only one thread
 
 	// How much slower the program was while counting, or 0
@@ -238,6 +240,21 @@ func (d *debugger) addCounts(ctx context.Context, p *profile, t *target, program
 			return message + ". Stopped counting"
 		}
 	}
+	// A short program has too few to tell.
+	if p.samples >= enoughSamples {
+		run := &progress{d: d, what: "Measuring branch and cache misses", timed: p.cpu.Seconds(), slowdown: 1.05}
+		d.update(func(st *debugState) { st.Message = run.text(0) })
+		misses, err := d.measureMisses(ctx, program, how, input, p.ended, run)
+		if err == nil {
+			counts.misses = misses
+			show(counts)
+		} else if ctx.Err() == nil {
+			message += ". The branch and cache misses were not measured: " + err.Error()
+		}
+		if ctx.Err() != nil {
+			return message + ". Stopped counting"
+		}
+	}
 	run := &progress{d: d, what: "Counting allocations", timed: p.cpu.Seconds(), slowdown: last(func(r *savedRun) float64 { return r.AllocationSlowdown })}
 	d.update(func(st *debugState) { st.Message = run.text(0) })
 	allocations, err := d.countAllocations(ctx, program, how, input, p.ended, run)
@@ -307,12 +324,19 @@ func (how launchOptions) command(program string) *exec.Cmd {
 // sampleRun waits for the program that s samples to end, and adds its samples
 // to stacks. Cancelling ctx kills the program.
 func sampleRun(ctx context.Context, cmd *exec.Cmd, s *sampler, u *unwinder, stacks *stackCounter, ended chan struct{}) {
+	collect := func(one *sample) { stacks.add(u.stack(one, stacks.buffer[:0]), one.time) }
+	readRun(ctx, cmd, func() { s.read(collect) }, ended)
+	stacks.lost += s.lost
+}
+
+// readRun waits for the program to end, and calls read every millisecond, and
+// once after the end. Cancelling ctx kills the program.
+func readRun(ctx context.Context, cmd *exec.Cmd, read func(), ended chan struct{}) {
 	pid := cmd.Process.Pid
 	go func() {
 		cmd.Wait()
 		close(ended)
 	}()
-	collect := func(one *sample) { stacks.add(u.stack(one, stacks.buffer[:0]), one.time) }
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	stopped := ctx.Done()
@@ -325,9 +349,8 @@ func sampleRun(ctx context.Context, cmd *exec.Cmd, s *sampler, u *unwinder, stac
 		case <-ended:
 			running = false
 		}
-		s.read(collect)
+		read()
 	}
-	stacks.lost += s.lost
 	// What its child processes left behind must not keep running.
 	syscall.Kill(-pid, syscall.SIGKILL)
 }
@@ -628,6 +651,14 @@ func (c *stackCounter) add(addresses []uint64, time time.Duration) {
 	c.total = c.total.plus(one)
 }
 
+func stackOfKey(key string) []uint64 {
+	stack := make([]uint64, len(key)/8)
+	for i := range stack {
+		stack[i] = binary.LittleEndian.Uint64([]byte(key[8*i:]))
+	}
+	return stack
+}
+
 // profile adds up the stacks for every function and line in the folder. The
 // times are the average of the runs. With several, the percentages leave out
 // the time outside of the folder's code: that is for starting the program.
@@ -635,10 +666,7 @@ func (c *stackCounter) profile(u *unwinder, folder string, runs int) *profile {
 	stacks := map[string][]uint64{}
 	var addresses []uint64
 	for key := range c.counts {
-		stack := make([]uint64, len(key)/8)
-		for i := range stack {
-			stack[i] = binary.LittleEndian.Uint64([]byte(key[8*i:]))
-		}
+		stack := stackOfKey(key)
 		stacks[key] = stack
 		addresses = append(addresses, stack...)
 	}
@@ -737,7 +765,7 @@ func (d *debugger) profileOf(root *os.Root, path string) fileProfile {
 	p.compare(root, path, details)
 	result.Details = details
 	for _, t := range details {
-		if !t.IsFunction && (t.Waits != nil && t.Waits.Shown || slices.ContainsFunc(p.lines[path], func(l timing) bool { return l.Line == t.Line })) {
+		if !t.IsFunction && (t.Waits != nil && t.Waits.Shown || t.Misses != nil && (t.Misses.BranchesMatter || t.Misses.MemoryMatters) || slices.ContainsFunc(p.lines[path], func(l timing) bool { return l.Line == t.Line })) {
 			result.Lines = append(result.Lines, t)
 		}
 	}
@@ -789,6 +817,21 @@ func (p *profile) details(path string) (functions, all []timing) {
 			if _, ok := isFunction[k.line]; k.path == path && !ok {
 				l := lines[k.line]
 				l.Line, l.Waits = k.line, &waited
+				lines[k.line] = l
+			}
+		}
+	}
+	if m := p.counts.misses; m != nil {
+		for k, count := range m.functions {
+			if f, ok := isFunction[k.line]; k.path == path && ok {
+				f.Misses = count
+				isFunction[k.line] = f
+			}
+		}
+		for k, count := range m.lines {
+			if _, ok := isFunction[k.line]; k.path == path && !ok {
+				l := lines[k.line]
+				l.Line, l.Misses = k.line, count
 				lines[k.line] = l
 			}
 		}

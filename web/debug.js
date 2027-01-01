@@ -117,6 +117,43 @@ async function startDebugUI(editor) {
     return parts.join(" · ");
   }
 
+  // How often the processor guessed wrong on a line: for each time that the line
+  // ran, if that is known.
+  function mispredictedPart({ misses, runs }) {
+    const part = runs?.most ? misses.mispredicted / runs.most : 2;
+    return part <= 1 ? part : null; // it can have several branches
+  }
+
+  // Why the processor was slow here. The counts are estimates.
+  function formatMisses(t, isFunction) {
+    const { misses } = t;
+    const parts = [];
+    if (misses?.branchesMatter) {
+      const part = isFunction ? misses.mispredicted / misses.branches : mispredictedPart(t);
+      parts.push(isFunction ? `${formatPart(Math.min(1, part))} of branches mispredicted`
+        : part === null ? `${formatCount(misses.mispredicted)} mispredicted branches` : `mispredicted ${formatPart(part)} of the time`);
+    }
+    if (misses?.memoryMatters) parts.push(`${formatCount(misses.memory)} loads from RAM`);
+    return parts.join(" · ");
+  }
+
+  function describeMisses(t, isFunction) {
+    const { misses } = t;
+    const text = [];
+    // For a function also if they don't matter, because that is an answer too.
+    const much = 1e6;
+    if (misses.branchesMatter || isFunction && misses.branches >= much) {
+      const part = isFunction ? null : mispredictedPart(t);
+      const rate = isFunction ? `, ${formatPart(Math.min(1, misses.mispredicted / misses.branches))} of ${formatCount(misses.branches)} branches` : part === null ? "" : `, ${formatPart(part)} of the times that the line ran`;
+      text.push(`The processor guessed about **${formatCount(misses.mispredicted)}** times wrong which way the code goes${rate}. ${misses.branchesMatter ? `That cost very roughly ${formatMs(misses.lostMs)}` : "That hardly costs time here"}`);
+    }
+    if (misses.memoryMatters || isFunction && misses.loads >= much) {
+      const parts = isFunction && misses.loads ? `. Of ${formatCount(misses.loads)} loads, ${formatPart(Math.min(1, misses.l1 / misses.loads))} missed the L1 cache and ${formatPart(Math.min(1, misses.memory / misses.loads))} came from RAM` : "";
+      text.push(`About **${formatCount(misses.memory)}** loads had to wait for RAM, because the data was in no cache${parts}${misses.memoryMatters ? "" : ". That hardly costs time here"}`);
+    }
+    return text;
+  }
+
   // How long threads waited, and for a function also how long others did for a
   // lock that it had.
   function formatWaits({ waits }, isFunction) {
@@ -164,7 +201,7 @@ async function startDebugUI(editor) {
 
   // Everything about a line, for when the mouse is over it.
   function describeLine(t, average) {
-    const { ms, samples, calls, runs, allocations, allocatingMs = 0, before, earlier, waits, returned, conditions = [] } = t;
+    const { ms, samples, calls, runs, allocations, allocatingMs = 0, before, earlier, waits, misses, returned, conditions = [] } = t;
     const text = [];
     if (calls) {
       text.push(`Called **${number(calls)}** ${calls === 1 ? "time" : "times"}${samples && calls > 1 ? `, about ${formatEach(ms / calls)} each` : ""}`);
@@ -178,6 +215,7 @@ async function startDebugUI(editor) {
       text.push(`Returned ${returned.value} **${number(returned.count)}** times, ${formatPart(returned.count / returned.of)} of the calls${rest}`);
     }
     for (const c of conditions) text.push(`The if was true **${formatPart(c.true / c.of)}** of the time, ${number(c.true)} of ${number(c.of)}`);
+    if (misses) text.push(...describeMisses(t, t.function));
     if (waits) text.push(...describeWaits(waits));
     if (allocations) {
       const grown = allocations.grown ? `, ${number(allocations.grown)} of them to resize existing memory` : "";
@@ -222,8 +260,8 @@ async function startDebugUI(editor) {
       const column = model.getLineMaxColumn(t.line);
       const heat = t.percent >= 50 ? " hot" : t.percent >= 10 ? " warm" : "";
       // Lines don't break at the spaces inside.
-      const timing = formatTiming(t, isFunction, average), waited = formatWaits(t, isFunction);
-      const texts = [timing && ghost(timing, heat), old && ghost(old.text, old.heat), waited && ghost(waited, " waiting")].filter(Boolean);
+      const timing = formatTiming(t, isFunction, average), waited = formatWaits(t, isFunction), missed = formatMisses(t, isFunction);
+      const texts = [timing && ghost(timing, heat), old && ghost(old.text, old.heat), missed && ghost(missed, " missed"), waited && ghost(waited, " waiting")].filter(Boolean);
       const range = new monaco.Range(t.line, column, t.line, column);
       return texts.map((text) => ({ range, options: { showIfCollapsed: true, before: text } }));
     }).concat(hovers) : []);
