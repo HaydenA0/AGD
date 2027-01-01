@@ -93,7 +93,7 @@ function createThreads(jump, { isShown, onShow, onSelect }) {
   }
 
   function draw() {
-    if (!picture || section.hidden) return;
+    if (!picture || section.hidden || !isShown) return;
     const width = canvas.clientWidth, height = AXIS + ROW * list().length;
     if (!width) return;
     const c = prepare(canvas, width, height);
@@ -224,10 +224,11 @@ function createThreads(jump, { isShown, onShow, onSelect }) {
   // How much faster it could be, and what the time was lost to
   function showGains() {
     const { cores, busy, bestMs, lost } = picture.gains;
-    const text = document.createElement("span");
-    text.textContent = `${busy.toFixed(1)} of ${cores} cores busy on average. Evenly split: at best ${seconds(bestMs)} instead of ${seconds(picture.ms)}.`;
-    text.title = "The same work, with all cores always busy. That is the best case: cores slow each other down when all of them are busy, and not all work can be split.";
-    const parts = [text];
+    const most = lost.length ? ` · most time lost to ${lost[0].reason}` : "";
+    toggle.textContent = `${busy.toFixed(1)} of ${cores} cores busy on average · evenly split: at best ${seconds(bestMs)} instead of ${seconds(picture.ms)}${isShown ? "" : most}`;
+    toggle.title = "What every thread did over time. The best case is the same work with all cores always busy: cores slow each other down when all of them are busy, and not all work can be split.";
+    gainsLine.hidden = !lost.length;
+    const parts = [];
     if (lost.length) {
       const label = document.createElement("span");
       label.className = "lost";
@@ -362,9 +363,10 @@ function createThreads(jump, { isShown, onShow, onSelect }) {
   new ResizeObserver(draw).observe(scroll);
 
   function layout() {
-    toggle.hidden = !(available && visible);
-    toggle.setAttribute("aria-pressed", isShown);
-    section.hidden = toggle.hidden || !isShown;
+    section.hidden = !(available && visible);
+    section.classList.toggle("open", isShown);
+    toggle.setAttribute("aria-expanded", isShown);
+    if (picture) showGains();
     draw();
   }
   toggle.onclick = () => {
@@ -410,7 +412,7 @@ function createThreads(jump, { isShown, onShow, onSelect }) {
     // Colors for the source: who ran each line, and the lines of the chosen one.
     decorate(marks, all) {
       shareStyles.textContent = "";
-      if (!picture || section.hidden) return [];
+      if (!picture || section.hidden || !isShown) return []; // nothing would explain the colors
       const result = [];
       const rules = [];
       for (const t of marks) {

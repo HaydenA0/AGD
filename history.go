@@ -558,10 +558,9 @@ func (p *profile) summary(root *os.Root) string {
 	if len(parts) > 0 {
 		text = strings.Join(parts, "; ") + ". "
 	}
-	text += "Compared with " + before.when() + ". "
 	different := differences(now, before)
 	if len(different) > 0 {
-		text += "Careful, that run had a different " + strings.Join(different, ", ") + ". "
+		text += "Careful, the run that it is compared with had a different " + strings.Join(different, ", ") + ". "
 	}
 	return text + p.otherWork(now)
 }
@@ -598,6 +597,7 @@ type benchmarkState struct {
 	Name     string       `json:"name"`
 	Runs     []runSummary `json:"runs"` // the latest first
 	Baseline string       `json:"baseline"`
+	Base     string       `json:"base"` // the run that it is compared with, or empty
 }
 
 type runSummary struct {
@@ -615,6 +615,9 @@ func (d *debugger) benchmark() benchmarkState {
 		return state
 	}
 	state.Name, state.Baseline = p.info.Name, p.baseline
+	if p.base != nil {
+		state.Base = p.base.when()
+	}
 	for _, run := range p.history {
 		label := run.when() + " · "
 		switch {

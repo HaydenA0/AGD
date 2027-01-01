@@ -149,7 +149,7 @@ func TestCompare(t *testing.T) {
 	if got := lineOf(p.Details, 9).Before; got != nil {
 		t.Errorf("the new line was compared: %+v", got)
 	}
-	if !strings.Contains(message, " allocations, was 2") || !strings.Contains(message, "Compared with ") || strings.Contains(message, "Careful") {
+	if !strings.Contains(message, " allocations, was 2") || dbg.benchmark().Base == "" || strings.Contains(message, "Careful") {
 		t.Error(message)
 	}
 
@@ -190,7 +190,7 @@ func TestCompare(t *testing.T) {
 	if err := dbg.changeBenchmark(root, &name, nil); err != nil {
 		t.Fatal(err)
 	}
-	if message, _ = profile("ten", "10"); !strings.Contains(message, "Compared with") {
+	if message, _ = profile("ten", "10"); dbg.benchmark().Base == "" {
 		t.Error(message)
 	}
 

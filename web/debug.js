@@ -77,7 +77,7 @@ async function startDebugUI(editor) {
   const hotspots = createHotspots(jump, () => threads.selection());
   const history = createHistory(jump);
   const threads = createThreads(jump, {
-    isShown: choices.showThreads !== false,
+    isShown: choices.showThreads === true,
     onShow: (shown) => { choices.showThreads = shown; save(); },
     onSelect: () => { showTimes(); hotspots.update(); },
   });
@@ -282,15 +282,25 @@ async function startDebugUI(editor) {
     revealLine = hottest;
     location.hash = encodeURIComponent(hottest.path);
   }
-  const benchmarkRow = document.getElementById("benchmark");
+  const benchmarkLabel = document.getElementById("benchmark");
+  const historyButton = document.getElementById("show-history");
+  const steps = document.getElementById("steps");
+  const views = document.getElementById("views");
+  const aside = document.querySelector("aside");
+  const divider = document.getElementById("divider");
+  const outputTitle = document.getElementById("output-title");
+  const showBenchmarkButton = document.getElementById("show-benchmark");
   const benchmarkName = document.getElementById("benchmark-name");
   const baselineSelect = document.getElementById("baseline");
   choices.benchmarks ??= {};
+  let hasRuns = false; // to compare the profile with
   const benchmarkKey = () => argumentsKey() || programInput.value.trim();
 
   async function showBenchmark() {
-    const { runs, baseline } = await request("/api/benchmark").catch(() => ({ runs: [] }));
-    baselineSelect.replaceChildren(new Option("the run before", ""),
+    const { runs, baseline, base } = await request("/api/benchmark").catch(() => ({ runs: [] }));
+    hasRuns = runs.length > 1 || Boolean(baseline);
+    showPanels();
+    baselineSelect.replaceChildren(new Option(base && !baseline ? `the run before (${base})` : "the run before", ""),
       ...runs.map((run) => new Option(run.current ? `this run (${run.label})` : run.label, run.id)));
     baselineSelect.value = baseline ?? "";
     baselineSelect.disabled = !runs.length;
@@ -310,6 +320,24 @@ async function startDebugUI(editor) {
     choices.benchmarks[benchmarkKey()] = benchmarkName.value.trim();
     save();
     changeBenchmark({ name: benchmarkName.value.trim() });
+    showTargets();
+  };
+  // What is not needed all the time
+  const menu = document.getElementById("menu");
+  const moreButton = document.getElementById("more");
+  menu.onbeforetoggle = (event) => {
+    if (event.newState !== "open") return;
+    const box = moreButton.getBoundingClientRect();
+    menu.style.top = `${box.bottom + 4}px`;
+    menu.style.right = `${document.documentElement.clientWidth - box.right}px`;
+  };
+  showBenchmarkButton.onclick = () => {
+    menu.showPopover();
+    benchmarkName.select();
+  };
+  document.getElementById("menu-history").onclick = () => {
+    menu.hidePopover();
+    history.open();
   };
 
   let revealLine = null; // { path, line } to show once that file is open
@@ -419,6 +447,13 @@ async function startDebugUI(editor) {
     const target = selectedTarget();
     return target ? targetKey(target) : "";
   };
+  const addArguments = document.getElementById("add-arguments");
+  addArguments.onclick = () => {
+    argumentsInput.hidden = false;
+    addArguments.hidden = true;
+    argumentsInput.focus();
+  };
+  argumentsInput.addEventListener("blur", () => showTargets());
   argumentsInput.onchange = () => {
     choices.arguments[argumentsKey()] = argumentsInput.value;
     save();
@@ -460,18 +495,21 @@ async function startDebugUI(editor) {
     targetSelect.hidden = !use;
     programInput.hidden = use;
     targetSelect.disabled = state.status !== "idle";
-    argumentsInput.hidden = Boolean(selectedTarget()?.test); // tests don't get any
     argumentsInput.disabled = state.status !== "idle";
     benchmarkName.disabled = state.status !== "idle";
     if (benchmarkName.dataset.key !== benchmarkKey()) {
       benchmarkName.dataset.key = benchmarkKey();
       benchmarkName.value = choices.benchmarks[benchmarkKey()] ?? "";
     }
-    benchmarkRow.hidden = !state.profiles && !benchmarkName.value;
+    showBenchmarkButton.textContent = `Benchmark: ${benchmarkName.value.trim()}`;
+    showBenchmarkButton.hidden = !benchmarkName.value.trim() || state.status !== "idle";
     if (argumentsInput.dataset.key !== argumentsKey()) {
       argumentsInput.dataset.key = argumentsKey();
       argumentsInput.value = choices.arguments[argumentsKey()] ?? "";
     }
+    const noArguments = Boolean(selectedTarget()?.test); // tests don't get any
+    argumentsInput.hidden = noArguments || !argumentsInput.value && document.activeElement !== argumentsInput;
+    addArguments.hidden = noArguments || !argumentsInput.hidden || state.status !== "idle";
   }
   // The project can have changed while another window was in use.
   window.addEventListener("focus", () => {
@@ -497,6 +535,25 @@ async function startDebugUI(editor) {
     showLanguage();
   };
 
+  // Shows only what can be used now.
+  let shownView = null; // the id of the open view
+  let debugging = false; // stopped, or on the way to the next stop
+  function showPanels() {
+    const idle = state.status === "idle", profiled = state.profiles > 0 && !debugging;
+    document.body.dataset.status = state.status;
+    runButton.hidden = profileButton.hidden = !idle;
+    stopButton.hidden = idle;
+    steps.hidden = !debugging;
+    benchmarkLabel.hidden = !profiled || !idle || !hasRuns;
+    historyButton.hidden = !profiled;
+    views.hidden = !debugging && shownView === null;
+    const hasOutput = Boolean(state.output) || !inputForm.hidden;
+    aside.classList.toggle("profiled", profiled);
+    aside.classList.toggle("debugging", debugging);
+    outputTitle.hidden = outputPanel.hidden = !hasOutput;
+    aside.hidden = divider.hidden = !debugging && !profiled && !hasOutput;
+  }
+
   function showState(next) {
     state = next;
     showLanguage();
@@ -504,7 +561,6 @@ async function startDebugUI(editor) {
     repeatButton.hidden = !state.canRepeat;
     repeatButton.disabled = false;
     trackBox.disabled = state.status !== "idle";
-    stopButton.disabled = state.status === "idle";
     for (const button of resumeButtons) button.disabled = state.status !== "stopped";
     showInput();
     variables.setRunning(state.status === "running");
@@ -514,9 +570,10 @@ async function startDebugUI(editor) {
       outputPanel.scrollTop = outputPanel.scrollHeight;
     }
 
-    // The debugger needs the panels while a program is stopped or steps.
-    document.querySelector("aside").classList.toggle("profiled", state.profiles > 0 && state.status !== "stopped" && !stop);
-    threads.setVisible(state.profiles > 0 && state.status !== "stopped" && !stop);
+    // While a program steps it is running for a moment, and nothing should flicker.
+    debugging = state.status === "stopped" || state.status === "running" && stop !== 0;
+    showPanels();
+    threads.setVisible(state.profiles > 0 && !debugging);
     if (profiles !== state.profiles) {
       const isNew = profiles !== null;
       profiles = state.profiles;
@@ -577,9 +634,9 @@ async function startDebugUI(editor) {
       if (divider.hasPointerCapture(event.pointerId)) move(event);
     };
   }
-  onDrag(document.getElementById("divider"), (event) => {
+  onDrag(divider, (event) => {
     const width = Math.min(Math.max(window.innerWidth - event.clientX, 150), window.innerWidth * 0.7);
-    document.querySelector("aside").style.width = `${width}px`;
+    aside.style.width = `${width}px`;
   });
 
   // The views open below the code, one at a time.
@@ -589,7 +646,6 @@ async function startDebugUI(editor) {
     document.querySelector("main").style.setProperty("--view-height", `${height}px`);
   });
   const viewButtons = [...document.querySelectorAll("#views button")];
-  let shownView = null; // the id of the open view
   function showView(id) {
     if (id === shownView) return;
     shownView = id;
@@ -601,6 +657,7 @@ async function startDebugUI(editor) {
     viewDivider.hidden = id === null;
     graph.setVisible(id === "graph-view");
     memory.setVisible(id === "memory-view");
+    showPanels();
   }
   for (const button of viewButtons) {
     button.onclick = () => showView(button.dataset.view === shownView ? null : button.dataset.view);

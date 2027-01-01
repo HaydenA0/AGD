@@ -40,42 +40,75 @@ body {
 #tree button.dir.open::before { content: "▾"; }
 
 main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-#info { display: flex; flex: none; gap: 16px; align-items: center; height: 34px; padding: 0 12px; }
-#language { flex: none; margin-left: auto; padding: 3px 4px; border: 1px solid #3c3c3c; background: #1e1e1e; color: inherit; font: inherit; }
 /* These are built for C. */
 [data-language="rust"] :is(#track-label, #views) { display: none; }
-#track-label { display: flex; flex: none; gap: 4px; align-items: center; cursor: pointer; }
-#track-label:has(:disabled) { opacity: 0.5; cursor: default; }
 #track { margin: 0; accent-color: #007acc; }
-#views { display: flex; flex: none; gap: 6px; }
-#views button { padding: 3px 8px; border: 1px solid #3c3c3c; background: none; color: inherit; font: inherit; cursor: pointer; }
-#views button[aria-pressed="true"] { border-color: #007acc; background: #094771; color: #ffffff; }
 #path, #status { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 #path.error { color: #f48771; }
 #editor { flex: 1; min-height: 0; }
 
-#toolbar { display: flex; flex: none; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px 0; }
-#toolbar input, #toolbar select { width: 300px; min-width: 80px; }
-#toolbar #arguments { flex: 0 1 180px; width: auto; }
-#toolbar [hidden] { display: none; }
-#toolbar input, #toolbar select, #toolbar button {
+/* Controls look like text until the mouse is over them. Only Run and Profile
+   stand out, as everything begins with them. */
+[hidden] { display: none !important; }
+:is(#toolbar, #info, #threads, .history-bar, #history-result) button, #menu > button {
+  flex: none;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: #cccccc;
+  font: inherit;
+  cursor: pointer;
+}
+:is(#toolbar, #info, #threads, .history-bar, #history-result) button:hover:enabled, #menu > button:hover { background: #37373d; color: #ffffff; }
+:is(#toolbar, #info, #threads) button[aria-pressed="true"] { background: #37373d; color: #ffffff; }
+:is(#toolbar, #info, #threads) button:disabled { opacity: 0.45; cursor: default; }
+:is(#toolbar, #info, #menu, .history-bar) :is(input:not([type="checkbox"]), select) {
+  min-width: 60px;
   padding: 4px 8px;
-  border: 1px solid #3c3c3c;
-  background: #3c3c3c;
-  color: inherit;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: #2d2d30;
+  color: #cccccc;
   font: inherit;
 }
-#toolbar button { flex: none; cursor: pointer; }
-#toolbar button:disabled { opacity: 0.4; cursor: default; }
+:is(#toolbar, #info, #menu, .history-bar) :is(input, select):hover { background: #37373d; }
+:is(#toolbar, #info, #menu, .history-bar) :is(input, select):focus-visible { outline: none; border-color: #007acc; }
+button:focus-visible { outline: 1px solid #007acc; outline-offset: -1px; }
+
+#toolbar { display: flex; flex: none; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px 4px; }
+#toolbar #program { width: 300px; }
+#toolbar #target { max-width: 260px; }
+#toolbar #arguments { flex: 0 1 200px; }
+#toolbar button.main { padding: 4px 14px; background: #094771; color: #ffffff; }
+#toolbar button.main:hover:enabled { background: #0b5a8f; }
+#toolbar #add-arguments, #show-benchmark { color: #9d9d9d; }
+#toolbar #stop { color: #f48771; }
+#steps { display: flex; gap: 2px; }
+/* The stepping buttons need the space. */
+body:not([data-status="idle"]) #toolbar :is(#program, #target) { width: 130px; }
+#toolbar #more { margin-left: auto; font-size: 16px; line-height: 1; }
+#menu { position: fixed; inset: auto; margin: 0; padding: 6px; border: 1px solid #454545; border-radius: 6px; background: #252526; color: #cccccc; box-shadow: 0 4px 16px #000000a0; }
+#menu:popover-open { display: flex; flex-direction: column; gap: 2px; width: 280px; }
+#menu > button { text-align: left; }
+#menu label { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 32px; padding: 0 10px; }
+#menu :is(input:not([type="checkbox"]), select) { width: 160px; }
+#track { accent-color: #007acc; }
+#views { display: flex; gap: 2px; }
+
+#info { display: flex; flex: none; gap: 12px; align-items: center; min-height: 32px; padding: 0 12px 2px; }
+#info > :is(#benchmark, button, #views) { flex: none; }
+#info > #status { margin-right: auto; }
+#benchmark { color: #9d9d9d; }
+#info #baseline { max-width: 190px; padding: 3px 4px; background: none; color: #cccccc; text-overflow: ellipsis; cursor: pointer; }
+/* The result of a comparison is long, and must not be cut off. */
+#info:has(> #benchmark:not([hidden])) { flex-wrap: wrap; row-gap: 0; padding-bottom: 6px; }
+#info:has(> #benchmark:not([hidden])) > #status { order: 1; flex: 1 0 100%; white-space: normal; }
+#info > #benchmark { margin-left: auto; }
+#info #repeat { background: #094771; color: #ffffff; }
+#info #back { margin-left: -10px; }
 #path { flex: none; max-width: 45%; }
 #status { color: #dcdcaa; }
-#repeat { flex: none; padding: 3px 8px; border: 1px solid #007acc; background: #094771; color: #ffffff; font: inherit; cursor: pointer; }
-#repeat[hidden] { display: none; }
-#benchmark { display: flex; flex: none; gap: 16px; white-space: nowrap; padding: 0 12px 6px; color: #b0b0b0; }
-#benchmark[hidden] { display: none; }
-#benchmark label { display: flex; align-items: center; min-width: 0; }
-#benchmark input { width: 130px; }
-#benchmark input, #benchmark select { min-width: 60px; max-width: 340px; margin-left: 4px; padding: 3px 6px; border: 1px solid #3c3c3c; background: #3c3c3c; color: #cccccc; font: inherit; }
 
 #view-divider { height: 5px; flex: none; background: #3c3c3c; cursor: row-resize; touch-action: none; }
 #view-divider[hidden], .view[hidden] { display: none; }
@@ -335,7 +368,7 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 @keyframes changed-lines { to { background: transparent; } }
 
 /* After a profile, the panels of the debugger make room for the hottest functions. */
-aside:not(.profiled) > .hot, aside.profiled > :is(#variables-title, #variables, #calls-title, #calls) { display: none; }
+aside:not(.profiled) > .hot, aside:not(.debugging) > :is(#variables-title, #variables, #calls-title, #calls) { display: none; }
 #hot, #waiting { flex: 1 1 auto; min-height: 60px; overflow: auto; }
 #waiting .who { overflow: hidden; padding: 0 12px 5px 24px; text-overflow: ellipsis; white-space: nowrap; color: #b0b0b0; }
 aside > .hot[hidden] { display: none; }
@@ -350,17 +383,13 @@ aside > .hot[hidden] { display: none; }
 #waiting .value { color: #7ab8ff; }
 :is(#hot, #waiting) .details { display: block; overflow: hidden; text-overflow: ellipsis; color: #909090; white-space: nowrap; }
 
-#back { flex: none; padding: 3px 8px; border: 1px solid #3c3c3c; background: #3c3c3c; color: inherit; font: inherit; cursor: pointer; }
-#back[hidden] { display: none; }
 .found-line { background: #264f78; animation: changed-lines 1.5s ease-in forwards; }
 
-#toolbar [aria-pressed="true"] { background: #04395e; }
 #editor[hidden], #history[hidden] { display: none; }
 #history { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid #3c3c3c; }
 .history-bar { display: flex; flex: none; gap: 16px; align-items: center; padding: 8px 12px; }
 .history-bar button { margin-left: auto; }
 .history-bar select { max-width: 420px; margin-left: 4px; }
-.history-bar :is(select, button), #history-result button { padding: 3px 8px; border: 1px solid #3c3c3c; background: #3c3c3c; color: inherit; font: inherit; cursor: pointer; }
 .history-runs { flex: 0 1 auto; max-height: 40%; overflow: auto; }
 #history table { width: 100%; border-collapse: collapse; }
 #history th { position: sticky; top: 0; z-index: 1; padding: 4px 12px; background: #252526; text-align: left; font-weight: 600; }
@@ -371,7 +400,7 @@ aside > .hot[hidden] { display: none; }
 #history-result { flex: 1; min-height: 0; overflow: auto; border-top: 1px solid #3c3c3c; }
 #history-result p { margin: 0; padding: 8px 12px; }
 #history-result .warning { padding-top: 0; color: #dcdcaa; }
-#history-result td:first-child button { padding: 0; border: 0; background: none; color: #9cdcfe; font-family: monospace; }
+#history #history-result td:first-child button { padding: 0; border: 0; background: none; color: #9cdcfe; font-family: monospace; }
 .history-diff { height: 260px; margin: 8px 12px; border: 1px solid #3c3c3c; }
 
 /* Eight colors that also differ for color-blind people, in this order. */
@@ -380,15 +409,21 @@ aside > .hot[hidden] { display: none; }
   --thread-4: #e24d8b; --thread-5: #0aac23; --thread-6: #9887ef; --thread-7: #eb6263;
   --thread-other: #9d9d9d;
 }
-#show-threads { flex: none; padding: 3px 8px; border: 1px solid #3c3c3c; background: none; color: inherit; font: inherit; cursor: pointer; }
-#show-threads[aria-pressed="true"] { border-color: #007acc; background: #094771; color: #ffffff; }
-#show-threads[hidden], #threads[hidden], main:has(#history:not([hidden])) #threads { display: none; }
-#threads { position: relative; display: flex; flex: none; flex-direction: column; max-height: 45%; border-top: 1px solid #3c3c3c; border-bottom: 1px solid #3c3c3c; user-select: none; }
-#threads-bar { display: flex; flex: none; gap: 16px; align-items: center; height: 32px; padding: 0 12px; color: #9d9d9d; white-space: nowrap; }
-#threads-bar button { padding: 2px 8px; border: 1px solid #3c3c3c; background: none; color: #cccccc; font: inherit; cursor: pointer; }
 #threads-bar button[aria-pressed="true"] { background: #37373d; color: #ffffff; }
 #threads-bar .switch { display: flex; flex: none; }
 #threads-bar .switch button + button { border-left: 0; }
+main:has(#history:not([hidden])) #threads { display: none; }
+/* One line, until it is opened. */
+#threads { position: relative; display: flex; flex: none; flex-direction: column; max-height: 45%; border-top: 1px solid #333337; border-bottom: 1px solid #333337; user-select: none; }
+#threads:not(.open) > :not(#show-threads) { display: none; }
+#threads #show-threads { overflow: hidden; padding: 6px 12px; border-radius: 0; color: #b0b0b0; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+#show-threads::before { content: "▸"; display: inline-block; width: 16px; }
+#show-threads[aria-expanded="true"]::before { content: "▾"; }
+#threads-bar { display: flex; flex: none; gap: 16px; align-items: center; height: 30px; padding: 0 12px; color: #9d9d9d; white-space: nowrap; }
+#threads-bar button { padding: 2px 8px; }
+#threads-gains button { padding: 1px 8px; background: #2d2d30; }
+#threads-hint { visibility: hidden; }
+#threads:hover #threads-hint { visibility: visible; }
 #threads-legend, #threads-key { display: flex; flex: 0 1 auto; gap: 5px; align-items: center; min-width: 0; overflow: hidden; }
 #threads-key i { flex: none; width: 9px; height: 9px; margin-left: 8px; border-radius: 50%; }
 #threads-key[hidden] { display: none; }
@@ -401,15 +436,13 @@ aside > .hot[hidden] { display: none; }
 #threads-clear { flex: none; margin-left: auto; }
 #threads-clear[hidden], #threads-hint[hidden] { display: none; }
 #threads-gains { display: flex; flex: none; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 0 12px 4px; }
-#threads-gains button { padding: 1px 8px; border: 1px solid #3c3c3c; background: none; color: inherit; font: inherit; cursor: pointer; }
-#threads-gains button:hover { background: #2a2d2e; }
-#threads-gains button[aria-pressed="true"] { background: #37373d; color: #ffffff; }
-#threads-gains .lost { margin-left: 8px; color: #9d9d9d; }
+#threads #threads-gains button[aria-pressed="true"] { background: #094771; }
+#threads-gains .lost { color: #9d9d9d; }
 #threads-scroll { display: flex; min-height: 0; overflow: hidden auto; }
 #threads-names { flex: none; width: 170px; padding-top: 18px; }
-#threads-names button { display: flex; gap: 6px; align-items: center; width: 100%; height: 20px; padding: 0 8px 0 12px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-#threads-names button:hover { background: #2a2d2e; }
-#threads-names button.selected { background: #37373d; color: #ffffff; }
+#threads #threads-names button { display: flex; border-radius: 0; gap: 6px; align-items: center; width: 100%; height: 20px; padding: 0 8px 0 12px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+#threads #threads-names button:hover { background: #2a2d2e; }
+#threads #threads-names button.selected { background: #37373d; color: #ffffff; }
 #threads-names i { flex: none; width: 9px; height: 9px; border-radius: 50%; }
 #threads-names .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #threads-names .busy { flex: none; margin-left: auto; color: #9d9d9d; font-variant-numeric: tabular-nums; }

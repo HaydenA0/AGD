@@ -14,45 +14,54 @@
   <main>
     <form id="toolbar">
       <input id="program" aria-label="Program to debug" placeholder="Program to debug, e.g. target/debug/app" spellcheck="false" autocomplete="off">
-      <select id="target" aria-label="Program to build and debug" title="Run builds this with cargo first, then debugs it" hidden></select>
-      <input id="arguments" aria-label="Arguments for the program" placeholder="Arguments" title="Arguments for the program. Use quotes around ones with spaces." spellcheck="false" autocomplete="off">
-      <button id="run">Run</button>
-      <button id="profile" type="button" title="Shows the time of each function and hot line. The program runs again to measure branch and cache misses, and again to count its allocations, a program with threads once more to see what they do and where they wait, and a Rust program once more to count its calls.">Profile</button>
-      <button id="show-history" type="button" aria-pressed="false" title="All saved profiles of this folder, and two of them compared">History</button>
-      <button id="next" type="button" disabled title="Run this line and stop at the next one">Next line</button>
-      <button id="step-in" type="button" disabled title="Go inside the function called on this line">Step inside</button>
-      <button id="step-out" type="button" disabled title="Run until the current function returns">Step out</button>
-      <button id="continue" type="button" disabled title="Run to the next breakpoint. To skip to a line instead, click next to its number first.">Continue</button>
-      <button id="stop" type="button" disabled>Stop</button>
+      <select id="target" aria-label="Program to build and debug" title="Run and Profile build this with cargo first" hidden></select>
+      <button id="add-arguments" type="button" title="Arguments for the program">+ arguments</button>
+      <input id="arguments" aria-label="Arguments for the program" placeholder="Arguments" title="Arguments for the program. Use quotes around ones with spaces." spellcheck="false" autocomplete="off" hidden>
+      <button id="run" class="main" title="Runs the program until it ends or comes to a breakpoint. To set one, click next to a line number.">Run</button>
+      <button id="profile" class="main" type="button" title="Shows the time of each function and hot line. The program runs again to measure branch and cache misses, and again to count its allocations, a program with threads once more to see what they do and where they wait, and a Rust program once more to count its calls.">Profile</button>
+      <span id="steps" role="group" aria-label="Go on" hidden>
+        <button id="next" type="button" disabled title="Run this line and stop at the next one">Next line</button>
+        <button id="step-in" type="button" disabled title="Go inside the function called on this line">Step inside</button>
+        <button id="step-out" type="button" disabled title="Run until the current function returns">Step out</button>
+        <button id="continue" type="button" disabled title="Run to the next breakpoint. To skip to a line instead, click next to its number first.">Continue</button>
+      </span>
+      <button id="stop" type="button" hidden>Stop</button>
+      <button id="show-benchmark" type="button" hidden title="Profiles are only compared with others of this benchmark. Click to change it."></button>
+      <button id="more" type="button" popovertarget="menu" aria-label="More" title="History, benchmark and settings">⋯</button>
     </form>
+    <div id="menu" popover>
+      <button id="menu-history" type="button" title="All saved profiles of this folder, and two of them compared">History of profiles</button>
+      <label title="Profiles of the same program, arguments and input are compared with each other. Give a name if one of these stays the same but the program does other work, or the other way round.">
+        Benchmark <input id="benchmark-name" placeholder="Name (optional)" spellcheck="false" autocomplete="off">
+      </label>
+      <label title="agd detects the language from the folder, and from the program when it runs">
+        Language
+        <select id="language">
+          <option value="auto">Auto</option>
+          <option value="c">C</option>
+          <option value="rust">Rust</option>
+        </select>
+      </label>
+      <label id="track-label" title="Records every malloc and free, to show freed memory, wrong frees and leaks. Applies to the next Run.">
+        Track memory <input id="track" type="checkbox">
+      </label>
+    </div>
     <div id="info">
       <button id="back" type="button" hidden title="Return to where you were before going to a definition">← Back</button>
       <span id="path"></span>
       <span id="status"></span>
-      <button id="repeat" type="button" hidden title="Runs the whole program again hundreds of times. Everything that it does happens that often, such as writing files.">Repeat for 2 s</button>
-      <button id="show-threads" type="button" hidden aria-pressed="true" title="What every thread did over time">Threads</button>
-      <select id="language" aria-label="Language" title="agd detects the language from the folder, and from the program when it runs">
-        <option value="auto">Auto</option>
-        <option value="c">C</option>
-        <option value="rust">Rust</option>
-      </select>
-      <label id="track-label" title="Records every malloc and free, to show freed memory, wrong frees and leaks. Applies to the next Run.">
-        <input id="track" type="checkbox"> Track memory
+      <label id="benchmark" hidden title="What the times and counts in the code are compared with. A chosen run stays the baseline for later profiles.">
+        compared with <select id="baseline"></select>
       </label>
-      <span id="views">
+      <button id="repeat" type="button" hidden title="Runs the whole program again hundreds of times. Everything that it does happens that often, such as writing files.">Repeat for 2 s</button>
+      <button id="show-history" type="button" hidden aria-pressed="false" title="All saved profiles of this folder, and two of them compared">History</button>
+      <span id="views" hidden>
         <button type="button" aria-pressed="false" data-view="memory-view">Memory Map</button>
         <button type="button" aria-pressed="false" data-view="graph-view">Structures and links</button>
       </span>
     </div>
-    <div id="benchmark" hidden>
-      <label title="Profiles of the same program, arguments and input are compared with each other. Give a name if one of these stays the same but the program does other work, or the other way round.">
-        Benchmark <input id="benchmark-name" placeholder="Name (optional)" spellcheck="false" autocomplete="off">
-      </label>
-      <label title="What the times and counts in the code are compared with. A chosen run stays the baseline for later profiles.">
-        Compare with <select id="baseline"></select>
-      </label>
-    </div>
     <section id="threads" aria-label="Threads over time" hidden>
+      <button id="show-threads" type="button" aria-expanded="false" title="What every thread did over time"></button>
       <div id="threads-bar">
         <span class="switch" role="group" aria-label="Rows">
           <button type="button" data-rows="threads" aria-pressed="true">Threads</button>
@@ -84,8 +93,8 @@
     <div id="memory-view" class="view" hidden></div>
     <div id="graph-view" class="view" hidden></div>
   </main>
-  <div id="divider"></div>
-  <aside>
+  <div id="divider" hidden></div>
+  <aside hidden>
     <h2 class="hot">Hottest functions</h2>
     <div id="hot" class="hot"></div>
     <h2 id="waiting-title" class="hot" hidden title="The time that threads spent waiting, all added up. First the waits for locks.">Waiting</h2>
@@ -96,7 +105,7 @@
     <div id="variables"></div>
     <h2 id="calls-title">Call stack</h2>
     <div id="calls"></div>
-    <h2>Output</h2>
+    <h2 id="output-title">Output</h2>
     <pre id="output"></pre>
     <form id="input-form" hidden>
       <input id="input" aria-label="Input for the program" spellcheck="false" autocomplete="off">

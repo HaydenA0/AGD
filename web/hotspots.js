@@ -22,6 +22,7 @@ function createHotspots(jump, selection) {
 
   function showWay(f) {
     wayTitle.textContent = f ? `Call path to ${f.name}` : "Call path";
+    way.hidden = wayTitle.hidden = !f;
     if (!f) return way.replaceChildren();
     const steps = [...f.callers.map((c) => ({ ...c, line: c.at || c.line })), { ...f, line: f.at || f.line }];
     way.replaceChildren(...steps.map((step, i) => {
@@ -35,11 +36,7 @@ function createHotspots(jump, selection) {
 
   // The lines where threads waited, and who had the lock.
   function showWaits(places, measured) {
-    waiting.hidden = waitingTitle.hidden = !measured;
-    if (!places.length) {
-      waiting.replaceChildren(element("p", "", "The threads hardly waited for each other."));
-      return;
-    }
+    waiting.hidden = waitingTitle.hidden = !measured || !places.length;
     waiting.replaceChildren(...places.flatMap((w) => {
       const row = element("button", "");
       const head = element("span", "head");

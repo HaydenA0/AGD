@@ -216,5 +216,6 @@ function createHistory(jump) {
   document.getElementById("tree").addEventListener("click", (event) => {
     if (event.target.closest("button:not(.dir)")) close();
   });
-  return { close, reload: () => { if (!view.hidden) load(); } };
+  const open = () => { if (view.hidden) button.onclick(); };
+  return { open, close, reload: () => { if (!view.hidden) load(); } };
 }
