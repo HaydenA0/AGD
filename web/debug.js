@@ -81,6 +81,19 @@ async function startDebugUI(editor) {
     onShow: (shown) => { choices.showThreads = shown; save(); },
     onSelect: () => { showTimes(); hotspots.update(); },
   });
+  let shownProfile = null; // the times in the open file: { path, details, changed }
+  const versions = createVersions(editor, jump, {
+    modelPath,
+    canTry: () => state.status === "idle" && Boolean(selectedTarget()),
+    getProgram: () => ({ target: selectedTarget(), arguments: argumentsInput.value }),
+    getShare(path, first, last) {
+      if (!profiles || shownProfile?.path !== path || shownProfile.changed) return null;
+      const inside = shownProfile.details.filter((t) => t.line >= first && t.line <= last);
+      const lines = inside.filter((t) => !t.function || t.ran).reduce((sum, t) => sum + t.percent, 0);
+      return Math.min(100, Math.max(lines, ...inside.map((t) => t.percent)));
+    },
+  });
+  let tried = -1; // state.tried of what is on screen
   let profiles = null; // state.profiles of the one on screen
   let counted = 0;
 
@@ -252,6 +265,7 @@ async function startDebugUI(editor) {
     }
     if (editor.getModel() !== model) return; // another file was opened meanwhile
     const { functions, lines, details, hottest, changed, average } = profile;
+    shownProfile = { path, details, changed };
     const inFile = (t) => t.line <= model.getLineCount();
     const hovers = model ? details.filter(inFile).map((t) => ({
       range: new monaco.Range(t.line, 1, t.line, model.getLineMaxColumn(t.line)),
@@ -574,6 +588,11 @@ async function startDebugUI(editor) {
     debugging = state.status === "stopped" || state.status === "running" && stop !== 0;
     showPanels();
     threads.setVisible(state.profiles > 0 && !debugging);
+    versions.setState(state);
+    if (tried !== state.tried) {
+      tried = state.tried;
+      versions.update();
+    }
     if (profiles !== state.profiles) {
       const isNew = profiles !== null;
       profiles = state.profiles;

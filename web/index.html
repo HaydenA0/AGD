@@ -31,6 +31,7 @@
     </form>
     <div id="menu" popover>
       <button id="menu-history" type="button" title="All saved profiles of this folder, and two of them compared">History of profiles</button>
+      <button id="menu-versions" type="button" hidden title="The versions that you tried last">Last tried versions</button>
       <label title="Profiles of the same program, arguments and input are compared with each other. Give a name if one of these stays the same but the program does other work, or the other way round.">
         Benchmark <input id="benchmark-name" placeholder="Name (optional)" spellcheck="false" autocomplete="off">
       </label>
@@ -81,6 +82,20 @@
       <div id="threads-tip" hidden></div>
     </section>
     <div id="editor"></div>
+    <section id="versions" aria-label="Versions of the selected lines" hidden>
+      <div id="versions-bar">
+        <button id="versions-place" type="button" title="Go to the lines"></button>
+        <span id="versions-message" role="status"></span>
+        <button id="versions-close" type="button" title="Close. The versions are kept, see the ⋯ menu">Close</button>
+      </div>
+      <div id="versions-plot" hidden></div>
+      <div id="versions-cards"></div>
+      <div id="versions-start">
+        <button id="versions-add" type="button">+ version</button>
+        <label>Runs of each <input id="versions-runs" type="number" min="5" max="1000" value="20"></label>
+        <button id="versions-try" class="main" type="button" title="Compiles all versions in a copy of the project. If there are no errors, they run in turns. Your files are not changed.">Compile and run</button>
+      </div>
+    </section>
     <div id="history" hidden>
       <div class="history-bar">
         <label>Benchmark <select id="history-benchmark"></select></label>
@@ -120,6 +135,7 @@
   <script src="hotspots.js"></script>
   <script src="history.js"></script>
   <script src="threads.js"></script>
+  <script src="versions.js"></script>
   <script src="variables.js"></script>
   <script src="lookup.js"></script>
   <script src="graph.js"></script>

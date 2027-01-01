@@ -459,3 +459,48 @@ main:has(#history:not([hidden])) #threads { display: none; }
 .thread-0 { --thread: var(--thread-0); } .thread-1 { --thread: var(--thread-1); } .thread-2 { --thread: var(--thread-2); }
 .thread-3 { --thread: var(--thread-3); } .thread-4 { --thread: var(--thread-4); } .thread-5 { --thread: var(--thread-5); }
 .thread-6 { --thread: var(--thread-6); } .thread-7 { --thread: var(--thread-7); } .thread-other { --thread: var(--thread-other); }
+
+/* Trying versions of some lines, below the code. */
+.monaco-editor .try-versions { padding: 3px 10px; border: 0; border-radius: 4px; background: #094771; color: #ffffff; font: 12px system-ui, sans-serif; box-shadow: 0 2px 8px #00000080; white-space: nowrap; cursor: pointer; z-index: 30; }
+.monaco-editor .try-versions:hover { background: #0b5a8f; }
+.versions-lines { box-shadow: inset 2px 0 #338ced; background: #338ced14; }
+main:has(#history:not([hidden])) #versions { display: none; }
+#versions { display: flex; flex: none; flex-direction: column; gap: 8px; max-height: 60%; padding: 6px 12px 10px; overflow: auto; border-top: 1px solid #3c3c3c; background: #1b1b1d; }
+#versions button { flex: none; padding: 4px 10px; border: 0; border-radius: 4px; background: none; color: #cccccc; font: inherit; cursor: pointer; }
+#versions button:hover:enabled { background: #37373d; color: #ffffff; }
+#versions button:disabled { opacity: 0.45; cursor: default; }
+#versions button.main { margin-left: auto; padding: 4px 14px; background: #094771; color: #ffffff; }
+#versions button.main:hover:enabled { background: #0b5a8f; }
+#versions-bar, #versions-start { display: flex; flex: none; gap: 12px; align-items: center; }
+#versions #versions-place { margin-left: -10px; font-family: monospace; }
+#versions-message { flex: 1; min-width: 0; color: #b0b0b0; }
+#versions-message.verdict { color: #ffffff; font-weight: 600; }
+#versions-message.error { color: #f48771; }
+#versions-start input { width: 64px; margin-left: 4px; padding: 4px 6px; border: 1px solid transparent; border-radius: 4px; background: #2d2d30; color: #cccccc; font: inherit; }
+#versions-start label { color: #9d9d9d; }
+#versions-cards { display: grid; flex: none; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; align-items: start; }
+#versions .card { min-width: 0; border: 1px solid #333337; border-radius: 4px; background: #1e1e1e; }
+#versions .card:focus-within { border-color: #007acc; }
+#versions .card.failed { border-color: #f48771; }
+#versions .card-head { display: flex; align-items: center; justify-content: space-between; height: 26px; padding: 0 4px 0 8px; color: #9d9d9d; }
+#versions .card-head .remove { padding: 1px 6px; }
+#versions textarea { display: block; width: 100%; padding: 4px 8px 8px; resize: vertical; border: 0; outline: none; background: none; color: #d4d4d4; font: 13px monospace; tab-size: 4; }
+#versions textarea:read-only { color: #9d9d9d; }
+#versions .card-errors { max-height: 180px; margin: 0; padding: 6px 8px; overflow: auto; border-top: 1px solid #333337; color: #f48771; font: 12px monospace; }
+#versions-plot { display: grid; flex: none; grid-template-columns: max-content minmax(120px, 1fr) repeat(4, max-content); gap: 2px 14px; align-items: center; }
+#versions-plot .head { color: #9d9d9d; font-size: 12px; }
+#versions-plot .number { text-align: right; font-variant-numeric: tabular-nums; }
+#versions-plot .cpu, #versions-plot .used { color: #9d9d9d; }
+#versions-plot .best { color: #ffffff; }
+#versions-plot .tag { margin-left: 6px; padding: 1px 6px; border-radius: 8px; background: #1f4d33; color: #b5f0cb; font-size: 11px; }
+#versions-plot .note { grid-column: 1 / -1; color: #dcdcaa; }
+#versions-plot svg { width: 100%; overflow: visible; }
+#versions-plot .axis { height: 16px; }
+#versions-plot text { fill: #9d9d9d; font-size: 11px; }
+#versions-plot .strip { height: 28px; }
+#versions-plot .tick { stroke: #333337; }
+#versions-plot circle { fill: #8a8f98; fill-opacity: 0.6; }
+#versions-plot .best circle { fill: #338ced; fill-opacity: 0.75; }
+#versions-plot circle:hover { fill-opacity: 1; stroke: #ffffff; }
+#versions-plot .median { stroke: #ffffff; stroke-width: 2; }
+#versions-plot .use { background: #2d2d30; }

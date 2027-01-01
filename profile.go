@@ -173,6 +173,9 @@ func (d *debugger) startProfile(program string, t *target, arguments []string, b
 				d.mu.Lock()
 				d.profile = p
 				d.profiles++
+				if t != nil {
+					d.typed, d.typedFor = b.typed, typedKey(t, arguments)
+				}
 				if d.again = nil; short {
 					d.again = &profiledRun{program: program, how: how, began: began, input: b.typed, info: p.info}
 				}

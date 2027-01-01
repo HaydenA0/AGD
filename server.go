@@ -104,6 +104,49 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		comparison, err := compareRuns(dbg.folder, q.Get("benchmark"), q.Get("before"), q.Get("after"))
 		reply(w, comparison, err)
 	})
+	mux.HandleFunc("GET /api/versions", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, dbg.lastVersions(), nil)
+	})
+	mux.HandleFunc("PUT /api/versions", func(w http.ResponseWriter, r *http.Request) {
+		var body versions
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		if err == nil {
+			err = dbg.editVersions(body)
+		}
+		if err != nil {
+			fail(w, err)
+		}
+	})
+	mux.HandleFunc("POST /api/versions/try", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			versions
+			Target    *target `json:"target"`
+			Arguments string  `json:"arguments"`
+		}
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		var arguments []string
+		if err == nil {
+			arguments, err = splitArguments(body.Arguments)
+		}
+		if err == nil {
+			err = dbg.tryVersions(root, body.versions, body.Target, arguments)
+		}
+		if err != nil {
+			fail(w, err)
+		}
+	})
+	mux.HandleFunc("POST /api/versions/use", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Version int `json:"version"`
+		}
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		if err == nil {
+			err = dbg.useVersion(root, body.Version)
+		}
+		if err != nil {
+			fail(w, err)
+		}
+	})
 	mux.Handle("GET /", http.FileServerFS(web))
 	mux.HandleFunc("GET /api/dir", func(w http.ResponseWriter, r *http.Request) {
 		entries, err := listDir(root, queryPath(r))

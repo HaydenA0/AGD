@@ -39,6 +39,9 @@ type debugState struct {
 	CanRepeat bool `json:"canRepeat"` // the last profile was too short, but repeating can help
 	Profiles  int  `json:"profiles"`  // how many there were, so a higher number means a new one
 
+	Tried          int  `json:"tried"`          // goes up when the versions or their results change
+	TryingVersions bool `json:"tryingVersions"` // that is what runs
+
 	// Set while stopped. Path, Line, Function, Depth and Scopes belong to the
 	// call on screen, which is one of Calls.
 	Stop     int     `json:"stop"` // counts the stops, to tell them apart
@@ -92,6 +95,10 @@ type debugger struct {
 	counted  int
 	again    *profiledRun // the last profile, if it was too short
 	profiles int          // how many there were
+	versions *versions    // what was tried last, see lastVersions
+	tried    int          // goes up when versions changes
+	typed    string       // what the user typed while the last program was profiled
+	typedFor string       // which program that was, see typedKey
 	watchers map[chan struct{}]bool
 }
 
@@ -180,7 +187,7 @@ func (d *debugger) snapshot() debugState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	state := d.state
-	state.Profiles, state.Counted = d.profiles, d.counted
+	state.Profiles, state.Counted, state.Tried = d.profiles, d.counted, d.tried
 	return state
 }
 
