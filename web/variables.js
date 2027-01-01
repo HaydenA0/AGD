@@ -14,10 +14,16 @@ function isPointer(v) {
 
 const numberPointer = /^(const )?(unsigned |signed )?(char|short|int|long|float|double|_Bool|bool|u?int\d+_t|size_t)( long| int)* \*$/;
 
+// Rust's references and boxes lead to one value. Its raw pointers, and the
+// pointers of C, can also lead to an array.
+function leadsToOne(v) {
+  return Boolean(v.rustType) && !v.rustType.startsWith("*");
+}
+
 // The length of the array behind a pointer isn't known. Pointers to structs
 // usually point to one.
-function defaultCount(type) {
-  return numberPointer.test(type) ? 10 : 1;
+function defaultCount(v) {
+  return numberPointer.test(v.type) && !leadsToOne(v) ? 10 : 1;
 }
 
 function requestElements(expr, count) {
@@ -53,7 +59,7 @@ function createVariablesTable(panel, title) {
     const isNull = /\*$/.test(v.type) && /^0x0+$/.test(v.value);
     return {
       key: `${parent.key}/${v.name}`, parent: parent.key, level: parent.level + 1,
-      name: v.name, value: v.value, type: v.type, ref: v.variablesReference, expr: v.evaluateName,
+      name: v.name, value: v.value, type: v.type, rustType: v.rustType, fullType: v.fullType, ref: v.variablesReference, expr: v.evaluateName,
       kind: pointer ? "pointer" : "variable", expandable: v.variablesReference !== 0 && !isNull,
     };
   }
@@ -66,8 +72,8 @@ function createVariablesTable(panel, title) {
     try {
       let children;
       if (node.kind === "pointer") {
-        const count = counts.get(node.key) ?? defaultCount(node.type);
-        rows.push({ ...extra, key: `${node.key}#count`, kind: "count", name: "elements", value: String(count), pointer: node.key });
+        const count = counts.get(node.key) ?? defaultCount(node);
+        if (!leadsToOne(node)) rows.push({ ...extra, key: `${node.key}#count`, kind: "count", name: "elements", value: String(count), pointer: node.key });
         children = await requestElements(node.expr, count);
       } else {
         children = await request(`/api/debug/variables?ref=${node.ref}`);
@@ -264,7 +270,7 @@ function createVariablesTable(panel, title) {
     return tr;
   }
 
-  function updateRow(tr, { key, kind, value, type, expandable }) {
+  function updateRow(tr, { key, kind, value, type, rustType, fullType, expandable }) {
     const label = tr.querySelector(".name");
     label.disabled = !expandable;
     if (expandable) label.setAttribute("aria-expanded", expanded.has(key));
@@ -293,7 +299,8 @@ function createVariablesTable(panel, title) {
       cell.title = value;
     }
     const typeCell = tr.querySelector(".type");
-    typeCell.textContent = typeCell.title = type;
+    typeCell.textContent = rustType ?? type;
+    typeCell.title = fullType ?? type;
   }
 
   return { show, clear, cancel, resumeFailed, setRunning };

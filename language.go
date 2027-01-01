@@ -2,7 +2,6 @@ package main
 
 import (
 	"debug/dwarf"
-	"debug/elf"
 	"os"
 	"path/filepath"
 )
@@ -33,15 +32,11 @@ func folderLanguage(folder string) string {
 // programLanguage returns the language that main is written in, according to
 // the program's debug info. It returns "" if there is none.
 func programLanguage(program string) string {
-	file, err := elf.Open(program)
-	if err != nil {
+	data := openDebugInfo(program)
+	if data == nil {
 		return ""
 	}
-	defer file.Close()
-	data, err := file.DWARF()
-	if err != nil {
-		return ""
-	}
+	defer data.close()
 	language := ""
 	units := data.Reader()
 	for {
@@ -55,7 +50,7 @@ func programLanguage(program string) string {
 				// Rust's main is inside a namespace. A C program that uses a
 				// Rust library has units like this too, so go on looking.
 				language = languageRust
-			} else if definesMain(data, unit) {
+			} else if definesMain(data.Data, unit) {
 				return languageC
 			}
 		}

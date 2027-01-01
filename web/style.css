@@ -216,8 +216,8 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 #variables.running { opacity: 0.5; transition-delay: 0.4s; }
 
 #variables table { width: 100%; table-layout: fixed; border-collapse: collapse; }
-#variables .name-column { width: 34%; }
-#variables .type-column { width: 20%; }
+#variables .name-column { width: 30%; }
+#variables .type-column { width: 30%; }
 #variables th {
   position: sticky;
   top: 0;

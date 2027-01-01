@@ -53,6 +53,7 @@ type call struct {
 	Line     int    `json:"line"`
 	Depth    int    `json:"depth"` // counted from the outermost call
 	frame    int    // the adapter's id
+	address  uint64 // of its code
 }
 
 type scope struct {
@@ -66,6 +67,10 @@ type variable struct {
 	Type  string `json:"type"`
 	Ref   int    `json:"variablesReference"` // not 0 if it has children
 	Expr  string `json:"evaluateName"`       // evaluates to this variable
+
+	// Of Rust variables, whose Type is LLDB's translation to C
+	RustType string `json:"rustType,omitempty"`
+	FullType string `json:"fullType,omitempty"` // with all paths
 }
 
 // debugger runs at most one debug session at a time.
@@ -92,6 +97,16 @@ type session struct {
 
 	graphMu     sync.Mutex
 	graphLoaded bool // graph.py is loaded into LLDB, guarded by graphMu
+
+	program string
+
+	typesMu   sync.Mutex
+	rustTypes *rustTypes // nil if it isn't a Rust program
+	typesRead bool       // rustTypes was loaded, or can't be
+	rust      bool
+	separated bool          // separateUsize was applied
+	refTypes  map[int]typed // variablesReference -> the variable, at this stop
+	refStop   int           // the stop that refTypes belongs to
 
 	tracker  string // the library that tracks memory, or empty
 	reported bool   // the leaks were printed; only used by run
@@ -211,6 +226,8 @@ func (d *debugger) startProgram(program string, breakpoints map[string][]int, tr
 	}
 
 	s := &session{
+		program:     program,
+		rust:        language == languageRust,
 		tracker:     tracker,
 		breakpoints: breakpoints,
 		resolved:    map[string][]int{},
@@ -240,6 +257,7 @@ func (d *debugger) startProgram(program string, breakpoints map[string][]int, tr
 	go func() {
 		message := d.run(s, program)
 		adapter.kill()
+		s.closeRustTypes()
 		d.mu.Lock()
 		d.session = nil
 		d.mu.Unlock()
@@ -359,7 +377,7 @@ func (d *debugger) launch(s *session, program string) error {
 	if s.tracker != "" {
 		environment["LD_PRELOAD"] = strings.TrimSuffix(s.tracker+":"+os.Getenv("LD_PRELOAD"), ":")
 	}
-	launched, err := a.send("launch", map[string]any{
+	arguments := map[string]any{
 		"env":      environment,
 		"program":  program,
 		"cwd":      d.folder,
@@ -368,7 +386,23 @@ func (d *debugger) launch(s *session, program string) error {
 		"sourceLanguages": []string{"rust"},
 		// Show a pointer's address, not the first value it points to.
 		"_adapterSettings": map[string]any{"dereferencePointers": false},
-	})
+	}
+	if s.rust {
+		commands, cleanUp, err := patchCommands(program)
+		if err != nil {
+			return err
+		}
+		defer cleanUp()
+		if commands != nil {
+			// LLDB must not read the debug info before it is changed.
+			arguments["initCommands"] = []string{"settings set target.preload-symbols false"}
+			arguments["targetCreateCommands"] = commands
+			s.typesMu.Lock()
+			s.separated = true
+			s.typesMu.Unlock()
+		}
+	}
+	launched, err := a.send("launch", arguments)
 	if err != nil {
 		return err
 	}
@@ -606,7 +640,11 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 		if f.Source.Path == "" || err != nil || !filepath.IsLocal(path) {
 			path = ""
 		}
-		calls = append(calls, call{f.Name, path, f.Line, len(trace.StackFrames) - i, f.ID})
+		address, _ := strconv.ParseUint(strings.TrimPrefix(f.Address, "0x"), 16, 64)
+		if i > 0 {
+			address-- // it returns to after the call
+		}
+		calls = append(calls, call{f.Name, path, f.Line, len(trace.StackFrames) - i, f.ID, address})
 	}
 	// After a crash or a panic the innermost calls are often library code, so
 	// show the innermost one that belongs to the folder.
@@ -712,6 +750,7 @@ func (d *debugger) variables(ref int) ([]variable, error) {
 	for i, v := range result.Variables {
 		result.Variables[i].Expr = lengthSuffix.ReplaceAllString(v.Expr, "")
 	}
+	d.addRustTypes(s, ref, result.Variables)
 	return result.Variables, nil
 }
 
@@ -737,7 +776,7 @@ func (d *debugger) lookup(path string) (variable, error) {
 		err := s.adapter.request("evaluate", map[string]any{
 			"expression": expr, "frameId": frame, "context": "watch",
 		}, &result)
-		return variable{path, result.Result, result.Type, result.VariablesReference, path}, err
+		return variable{Name: path, Value: result.Result, Type: result.Type, Ref: result.VariablesReference, Expr: path}, err
 	}
 	v, err := evaluate(path)
 	if err != nil && strings.Contains(path, ".") && !strings.Contains(path, "[") {
@@ -748,6 +787,7 @@ func (d *debugger) lookup(path string) (variable, error) {
 	if err != nil {
 		return variable{}, fmt.Errorf("no variable %s here", path)
 	}
+	d.addRustTypeOfPath(s, &v)
 	return v, nil
 }
 
@@ -767,6 +807,11 @@ func (d *debugger) elements(expr string, count int) ([]variable, error) {
 	}, &array)
 	if err != nil {
 		return nil, err
+	}
+	if s.rust {
+		if pointer, err := d.lookup(expr); err == nil {
+			d.setRefType(s, array.VariablesReference, pointer)
+		}
 	}
 	children, err := d.variables(array.VariablesReference)
 	return slices.DeleteFunc(children, func(v variable) bool { return v.Name == "[raw]" }), err

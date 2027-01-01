@@ -66,11 +66,11 @@ function createLookup(editor) {
       const v = await request(`/api/debug/lookup?path=${encodeURIComponent(path)}`);
       parts.push(span("name", path), ` = ${v.value}`);
       if (isPointer(v) && !/^0x0+$/.test(v.value)) {
-        const count = defaultCount(v.type);
+        const count = defaultCount(v);
         const values = (await requestElements(path, count).catch(() => [])).map((e) => e.value);
         if (values.length) parts.push(` → ${values.join(", ")}${count > 1 ? ", …" : ""}`);
       }
-      parts.push(span("type", v.type));
+      parts.push(span("type", v.rustType ?? v.type));
     } catch (err) {
       parts.push(span("type", err.message));
     }
