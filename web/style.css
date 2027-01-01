@@ -192,7 +192,7 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 #variables { flex: 2; overflow: auto; }
 #output { flex: 1; overflow: auto; margin: 0; padding: 0 12px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-#variables, #output, #calls, #way, #hot, #input { font-family: monospace; }
+#variables, #output, #calls, #way, #hot, #waiting, #input { font-family: monospace; }
 
 #calls, #way { flex: 0 1 auto; min-height: 50px; max-height: 22%; overflow: auto; }
 #calls button, #way button {
@@ -313,6 +313,7 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 .monaco-editor .time { color: #8a8a8a; font-style: italic; }
 .monaco-editor .time.warm { color: #d0a860; }
 .monaco-editor .time.hot { color: #ff9d5c; }
+.monaco-editor .time.waiting { color: #7ab8ff; }
 .monaco-editor .time.better { color: #6fd08c; }
 .monaco-editor .time.worse { color: #f48771; }
 .breakpoint { cursor: pointer; }
@@ -334,16 +335,19 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 
 /* After a profile, the panels of the debugger make room for the hottest functions. */
 aside:not(.profiled) > .hot, aside.profiled > :is(#variables-title, #variables, #calls-title, #calls) { display: none; }
-#hot { flex: 2; overflow: auto; }
-#hot p { margin: 0; padding: 4px 12px; color: #b0b0b0; font-family: sans-serif; }
-#hot button { position: relative; display: block; width: 100%; padding: 5px 12px 7px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+#hot, #waiting { flex: 1 1 auto; min-height: 60px; overflow: auto; }
+#waiting .who { overflow: hidden; padding: 0 12px 5px 24px; text-overflow: ellipsis; white-space: nowrap; color: #b0b0b0; }
+aside > .hot[hidden] { display: none; }
+:is(#hot, #waiting) p { margin: 0; padding: 4px 12px; color: #b0b0b0; font-family: sans-serif; }
+:is(#hot, #waiting) button { position: relative; display: block; width: 100%; padding: 5px 12px 7px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 #hot button::after { content: ""; position: absolute; left: 0; bottom: 1px; width: var(--part); height: 2px; background: #ff9d5c; }
-#hot button:hover { background: #2a2d2e; }
+:is(#hot, #waiting) button:hover { background: #2a2d2e; }
 #hot button.selected { background: #37373d; }
-#hot .head { display: flex; gap: 2ch; }
-#hot .name { overflow: hidden; text-overflow: ellipsis; color: #dcdcaa; font-weight: 600; }
-#hot .value { flex: none; margin-left: auto; color: #ff9d5c; }
-#hot .details { display: block; overflow: hidden; text-overflow: ellipsis; color: #909090; white-space: nowrap; }
+:is(#hot, #waiting) .head { display: flex; gap: 2ch; }
+:is(#hot, #waiting) .name { overflow: hidden; text-overflow: ellipsis; color: #dcdcaa; font-weight: 600; }
+:is(#hot, #waiting) .value { flex: none; margin-left: auto; color: #ff9d5c; }
+#waiting .value { color: #7ab8ff; }
+:is(#hot, #waiting) .details { display: block; overflow: hidden; text-overflow: ellipsis; color: #909090; white-space: nowrap; }
 
 #back { flex: none; padding: 3px 8px; border: 1px solid #3c3c3c; background: #3c3c3c; color: inherit; font: inherit; cursor: pointer; }
 #back[hidden] { display: none; }

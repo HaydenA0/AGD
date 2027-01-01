@@ -17,7 +17,7 @@
       <select id="target" aria-label="Program to build and debug" title="Run builds this with cargo first, then debugs it" hidden></select>
       <input id="arguments" aria-label="Arguments for the program" placeholder="Arguments" title="Arguments for the program. Use quotes around ones with spaces." spellcheck="false" autocomplete="off">
       <button id="run">Run</button>
-      <button id="profile" type="button" title="Shows the time of each function and hot line. The program runs again to count its allocations, and a Rust program once more to count its calls.">Profile</button>
+      <button id="profile" type="button" title="Shows the time of each function and hot line. The program runs again to count its allocations, a program with threads once more to see where they wait, and a Rust program once more to count its calls.">Profile</button>
       <button id="show-history" type="button" aria-pressed="false" title="All saved profiles of this folder, and two of them compared">History</button>
       <button id="next" type="button" disabled title="Run this line and stop at the next one">Next line</button>
       <button id="step-in" type="button" disabled title="Go inside the function called on this line">Step inside</button>
@@ -68,6 +68,8 @@
   <aside>
     <h2 class="hot">Hottest functions</h2>
     <div id="hot" class="hot"></div>
+    <h2 id="waiting-title" class="hot" hidden title="The time that threads spent waiting, all added up. First the waits for locks.">Waiting</h2>
+    <div id="waiting" class="hot" hidden></div>
     <h2 id="way-title" class="hot">Call path</h2>
     <div id="way" class="hot"></div>
     <h2 id="variables-title">Variables</h2>

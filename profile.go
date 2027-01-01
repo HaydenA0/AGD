@@ -36,6 +36,7 @@ type timing struct {
 	Calls        uint64       `json:"calls,omitempty"`        // of a function, in one run; 0 if unknown
 	Allocations  *allocations `json:"allocations,omitempty"`  // in one run; nil if there are none, or unknown
 	Runs         *lineRuns    `json:"runs,omitempty"`         // of a line; nil if unknown
+	Waits        *waits       `json:"waits,omitempty"`        // nil if there are none, or unknown
 	IsFunction   bool         `json:"function,omitempty"`
 	Before       *comparison  `json:"before,omitempty"`  // nil if there is nothing to compare with
 	Earlier      []float64    `json:"earlier,omitempty"` // the times of a function in the runs before, the latest first
@@ -54,6 +55,7 @@ type profile struct {
 	ms        float64       // of the whole program; of the folder's code if it is an average
 	cpu       time.Duration // the whole run, if it is a single one
 	samples   int
+	threads   bool   // whether there were several
 	message   string // about the run, without the comparison
 
 	// For the comparison with other runs. info is nil if that makes no sense.
@@ -70,6 +72,7 @@ type profile struct {
 type runCounts struct {
 	allocations *allocationCounts // nil until they are counted
 	code        *codeCounts       // the same
+	waits       *waitTimes        // the same, or if the program has only one thread
 
 	// How much slower the program was while counting, or 0
 	allocationSlowdown, callSlowdown float64
@@ -215,6 +218,24 @@ func (d *debugger) addCounts(ctx context.Context, p *profile, t *target, program
 		}
 		return run.took / run.timed
 	}
+	if p.threads {
+		// Threads that don't wait are about as fast as before.
+		run := &progress{d: d, what: "Measuring how long threads wait", timed: p.cpu.Seconds(), slowdown: 1.05}
+		d.update(func(st *debugState) { st.Message = run.text(0) })
+		waits, err := d.measureWaits(ctx, program, how, input, p.ended, run)
+		if err == nil {
+			counts.waits = waits
+			if waits.until > 0 {
+				message = ". The threads waited so often that only the first " + duration(waits.until) + " of it are shown"
+			}
+			show(counts)
+		} else if ctx.Err() == nil {
+			message = ". The waiting time was not measured: " + err.Error()
+		}
+		if ctx.Err() != nil {
+			return message + ". Stopped counting"
+		}
+	}
 	run := &progress{d: d, what: "Counting allocations", timed: p.cpu.Seconds(), slowdown: last(func(r *savedRun) float64 { return r.AllocationSlowdown })}
 	d.update(func(st *debugState) { st.Message = run.text(0) })
 	allocations, err := d.countAllocations(ctx, program, how, input, p.ended, run)
@@ -222,7 +243,7 @@ func (d *debugger) addCounts(ctx context.Context, p *profile, t *target, program
 		counts.allocations, counts.allocationSlowdown = allocations, slowdown(run)
 		show(counts)
 	} else if ctx.Err() == nil {
-		message = ". The allocations were not counted: " + err.Error()
+		message += ". The allocations were not counted: " + err.Error()
 	}
 	if t != nil && ctx.Err() == nil {
 		run := &progress{d: d, what: "Counting calls", timed: p.cpu.Seconds(), slowdown: last(func(r *savedRun) float64 { return r.CallSlowdown })}
@@ -347,7 +368,7 @@ func (d *debugger) measure(ctx context.Context, b *building, program string, how
 	d.update(func(st *debugState) { st.Message, st.WaitingInput = "Looking up the source lines", false }) // takes seconds for a huge program
 	p = stacks.profile(u, d.folder, 1)
 	p.ms, p.samples = stacks.total.time.Seconds()*1000, stacks.total.samples
-	p.ended = usage.Sys().(syscall.WaitStatus)
+	p.ended, p.threads = usage.Sys().(syscall.WaitStatus), s.threads
 	cpu := usage.UserTime() + usage.SystemTime()
 	p.cpu = cpu
 	message = fmt.Sprintf("Ran %s, %s of it on the CPU", duration(max(wall, cpu)), duration(cpu))
@@ -709,7 +730,11 @@ func (d *debugger) profileOf(root *os.Root, path string) fileProfile {
 	}
 	p.compare(root, path, details)
 	result.Details = details
-	result.Lines = append(result.Lines, p.lines[path]...)
+	for _, t := range details {
+		if !t.IsFunction && (t.Waits != nil && t.Waits.Shown || slices.ContainsFunc(p.lines[path], func(l timing) bool { return l.Line == t.Line })) {
+			result.Lines = append(result.Lines, t)
+		}
+	}
 	for _, t := range details {
 		// A function that is now too fast to be seen still gets its old time.
 		if slices.ContainsFunc(functions, func(f timing) bool { return f.Line == t.Line }) || t.IsFunction && t.Before != nil && t.Before.Change != 0 {
@@ -742,6 +767,22 @@ func (p *profile) details(path string) (functions, all []timing) {
 			if _, ok := isFunction[k.line]; k.path == path && !ok {
 				l := lines[k.line]
 				l.Line, l.Allocations = k.line, &count
+				lines[k.line] = l
+			}
+		}
+	}
+	if w := p.counts.waits; w != nil {
+		for k, waited := range w.functions {
+			if k.path == path {
+				f := isFunction[k.line]
+				f.Line, f.Waits = k.line, &waited
+				isFunction[k.line] = f
+			}
+		}
+		for k, waited := range w.lines {
+			if _, ok := isFunction[k.line]; k.path == path && !ok {
+				l := lines[k.line]
+				l.Line, l.Waits = k.line, &waited
 				lines[k.line] = l
 			}
 		}

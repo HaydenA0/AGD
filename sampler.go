@@ -50,6 +50,8 @@ type ring struct {
 type sampler struct {
 	rings []ring
 	lost  uint64
+	// Whether the program has started a thread
+	threads bool
 
 	// For many runs of a short program. With a fixed period, every run would be
 	// sampled at the same moments. So each run gets a random period between
@@ -186,9 +188,9 @@ func (s *sampler) open(pid int) error {
 	little := binary.LittleEndian
 	little.PutUint32(attributes[0:], 1) // PERF_TYPE_SOFTWARE
 	little.PutUint32(attributes[4:], uint32(len(attributes)))
-	little.PutUint64(attributes[8:], 1)                // PERF_COUNT_SW_TASK_CLOCK
-	little.PutUint64(attributes[24:], 1<<12|1<<13)     // PERF_SAMPLE_REGS_USER and STACK_USER
-	little.PutUint64(attributes[40:], 1<<1|1<<5|1<<35) // inherit, exclude_kernel, inherit_thread: all threads, no child processes
+	little.PutUint64(attributes[8:], 1)                      // PERF_COUNT_SW_TASK_CLOCK
+	little.PutUint64(attributes[24:], 1<<12|1<<13)           // PERF_SAMPLE_REGS_USER and STACK_USER
+	little.PutUint64(attributes[40:], 1<<1|1<<5|1<<13|1<<35) // inherit, exclude_kernel, task, inherit_thread: all threads, no child processes
 	little.PutUint64(attributes[80:], perfRegisterMask)
 	little.PutUint32(attributes[88:], stackSize)
 	little.PutUint64(attributes[16:], uint64(samplePeriod))
@@ -267,6 +269,8 @@ func (s *sampler) read(each func(*sample)) {
 			switch binary.LittleEndian.Uint32(record) {
 			case 2: // PERF_RECORD_LOST: id, count
 				s.lost += binary.LittleEndian.Uint64(body[8:])
+			case 7: // PERF_RECORD_FORK: pid, parent pid; also for threads
+				s.threads = s.threads || binary.LittleEndian.Uint32(body) == binary.LittleEndian.Uint32(body[4:])
 			case 9: // PERF_RECORD_SAMPLE
 				one.time = samplePeriod
 				if s.shortest > 0 {
@@ -306,4 +310,11 @@ func (s *sample) parse(body []byte) bool {
 	used := binary.LittleEndian.Uint64(body[size:])
 	s.stack = body[:min(used, size)]
 	return true
+}
+
+// monotonic returns the time of the clock that waits.c uses, in nanoseconds.
+func monotonic() uint64 {
+	var t syscall.Timespec
+	syscall.Syscall(syscall.SYS_CLOCK_GETTIME, 1 /* CLOCK_MONOTONIC */, uintptr(unsafe.Pointer(&t)), 0)
+	return uint64(t.Nano())
 }

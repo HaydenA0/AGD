@@ -101,8 +101,12 @@ func TestProfile(t *testing.T) {
 	// work runs 9 times as long as its argument says for 1: 3 in three, 1 in
 	// big_stack, 1 in recurse, 2 in the closure and 2 in the thread.
 	p := dbg.profileOf(root, "src/main.rs")
-	checkTimes(t, "function", p.Functions, map[int]float64{3: 100, 11: 33, 15: 11, 21: 11, 25: -1, 28: 78})
-	checkTimes(t, "line", p.Lines, map[int]float64{12: 33, 18: 11, 23: 11, 30: 33, 31: 11, 32: 11, 33: -1, 35: 22})
+	checkTimes(t, "function", p.Functions, map[int]float64{3: 100, 11: 33, 15: 11, 21: 11, 25: 0, 28: 78})
+	checkTimes(t, "line", p.Lines, map[int]float64{12: 33, 18: 11, 23: 11, 30: 33, 31: 11, 32: 11, 33: 0, 35: 22})
+	// It only sleeps.
+	if w := lineOf(p.Functions, 25).Waits; w == nil || w.For != "a pause" || w.Count != 1 || w.Ms < 290 || w.Ms > 400 {
+		t.Errorf("idle waited %+v", w)
+	}
 	if six := timeOf(p.Lines, 5) + timeOf(p.Lines, 6); six < 85 {
 		t.Errorf("the loop has %.0f%%", six)
 	}
@@ -423,7 +427,7 @@ fn main() {
 		return waitFor(t, dbg, "idle")
 	}
 	state := profile()
-	if state.Counted != 3 || strings.Contains(state.Message, "not counted") {
+	if state.Counted != 4 || strings.Contains(state.Message, "not counted") {
 		t.Fatalf("%+v", state)
 	}
 	if n := strings.Count(state.Output, "ran "); n != 1 {
@@ -461,7 +465,7 @@ fn main() {
 	if left, _ := filepath.Glob(filepath.Join(dbg.folder, "*.profraw")); left != nil {
 		t.Error(left)
 	}
-	if state := profile(); state.Counted != 6 { // everything is built already
+	if state := profile(); state.Counted != 8 { // everything is built already
 		t.Errorf("%+v", state)
 	}
 }

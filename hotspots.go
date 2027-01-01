@@ -136,8 +136,10 @@ func (h *hotCounter) result(milliseconds, share func(tally) float64) []hotFuncti
 }
 
 type hotspots struct {
-	Average   bool          `json:"average"`
-	Functions []hotFunction `json:"functions"`
+	Average   bool           `json:"average"`
+	Functions []hotFunction  `json:"functions"`
+	Waits     []waitingPlace `json:"waits"`
+	Threads   bool           `json:"threads"` // whether the waits were measured
 }
 
 // hotspots returns the functions of the last profile with the most work.
@@ -146,10 +148,10 @@ func (d *debugger) hotspots(root *os.Root) hotspots {
 	p := d.profile
 	d.mu.Unlock()
 	if p == nil {
-		return hotspots{Functions: []hotFunction{}}
+		return hotspots{Functions: []hotFunction{}, Waits: []waitingPlace{}}
 	}
 	moved := movedFunctions{root: root, profile: p, files: map[string][]string{}}
-	result := hotspots{p.runs > 1, slices.Clone(p.hot)}
+	result := hotspots{Average: p.runs > 1, Functions: slices.Clone(p.hot), Waits: []waitingPlace{}}
 	for i := range result.Functions {
 		f := &result.Functions[i]
 		if c := p.counts.code; c != nil {
@@ -164,6 +166,20 @@ func (d *debugger) hotspots(root *os.Root) hotspots {
 		f.Callers = slices.Clone(f.Callers)
 		for j := range f.Callers {
 			f.Callers[j] = moved.now(f.Callers[j])
+		}
+	}
+	if w := p.counts.waits; w != nil {
+		result.Threads = true
+		const most = 30
+		for _, place := range w.places[:min(most, len(w.places))] {
+			place.codeCaller = moved.now(place.codeCaller)
+			for _, list := range []*[]lockHolder{&place.Holders, &place.Wakers} {
+				*list = slices.Clone(*list)
+				for i := range *list {
+					(*list)[i].codeCaller = moved.now((*list)[i].codeCaller)
+				}
+			}
+			result.Waits = append(result.Waits, place)
 		}
 	}
 	return result

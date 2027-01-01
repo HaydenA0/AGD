@@ -116,6 +116,34 @@ async function startDebugUI(editor) {
     return parts.join(" · ");
   }
 
+  // How long threads waited, and for a function also how long others did for a
+  // lock that it had.
+  function formatWaits({ waits }, isFunction) {
+    if (!waits?.shown) return "";
+    const parts = [];
+    if (waits.count) {
+      parts.push(`${formatMs(waits.ms)} ${isFunction ? "waiting" : waitingFor(waits)}`);
+      if (!isFunction) parts.push(many(waits.count, "wait"));
+      if (waits.threads > 1) parts.push(many(waits.threads, "thread"));
+    }
+    if (isFunction && waits.blockedMs >= 1) parts.push(`made others wait ${formatMs(waits.blockedMs)}`);
+    return parts.join(" · ");
+  }
+
+  function describeWaits({ count, ms, threads, holders = [], wakers = [], blockedMs = 0, ...waits }) {
+    const text = [];
+    const code = (s) => `\`${s}\``; // names can contain characters of Markdown
+    const who = (list) => list.filter((h) => h.percent >= 1).map((h) => `${Math.round(h.percent)}% ${code(placeOf(h))}`).join(", ");
+    if (count) {
+      const each = count > 1 ? `, ${many(count, "time")}, about ${formatEach(ms / count)} each` : "";
+      text.push(`Threads spent **${formatMs(ms)}** ${waitingFor(waits)}${each}${threads > 1 ? `. That is the sum of ${threads} threads` : ""}`);
+    }
+    if (holders.length) text.push(`The lock was held by: ${who(holders)}. The line is where it was released`);
+    if (wakers.length) text.push(`Went on because of: ${who(wakers)}`);
+    if (blockedMs >= 1) text.push(`Other threads waited **${formatMs(blockedMs)}** for a lock while this function had it`);
+    return text;
+  }
+
   // How a function was in the run that it is compared with, as far as it differs.
   function formatBefore({ ms, calls = 0, allocations, before }, average) {
     if (!before) return null;
@@ -134,7 +162,7 @@ async function startDebugUI(editor) {
   }
 
   // Everything about a line, for when the mouse is over it.
-  function describeLine({ ms, samples, calls, runs, allocations, allocatingMs = 0, before, earlier }, average) {
+  function describeLine({ ms, samples, calls, runs, allocations, allocatingMs = 0, before, earlier, waits }, average) {
     const text = [];
     if (calls) {
       text.push(`Called **${number(calls)}** ${calls === 1 ? "time" : "times"}${samples && calls > 1 ? `, about ${formatEach(ms / calls)} each` : ""}`);
@@ -143,6 +171,7 @@ async function startDebugUI(editor) {
       if (runs.most > runs.count) text.push(`A part of this line ran **${number(runs.most)}** ${runs.most === 1 ? "time" : "times"}`);
     }
     if (samples) text.push(`Took ${formatMs(ms, average)}`);
+    if (waits) text.push(...describeWaits(waits));
     if (allocations) {
       const grown = allocations.grown ? `, ${number(allocations.grown)} of them to resize existing memory` : "";
       text.push(`**${number(allocations.count)}** ${allocations.count === 1 ? "allocation" : "allocations"}, ${formatBytes(allocations.bytes)} in total${grown}`);
@@ -179,21 +208,17 @@ async function startDebugUI(editor) {
       options: { hoverMessage: { value: describeLine(t, average) } },
     })).filter((h) => h.options.hoverMessage.value) : [];
     const marks = [...functions, ...lines];
-    times.set(model ? marks.filter(inFile).map((t) => {
+    times.set(model ? marks.filter(inFile).flatMap((t) => {
       const isFunction = functions.includes(t);
       const old = isFunction ? formatBefore(t, average) : null;
       const ghost = (text, heat) => ({ content: `    ${text}`.replaceAll(" ", "\u00a0"), inlineClassName: `time${heat}`, cursorStops: monaco.editor.InjectedTextCursorStops.None });
       const column = model.getLineMaxColumn(t.line);
       const heat = t.percent >= 50 ? " hot" : t.percent >= 10 ? " warm" : "";
-      return {
-        range: new monaco.Range(t.line, column, t.line, column),
-        options: {
-          showIfCollapsed: true,
-          // Lines don't break at the spaces inside.
-          before: ghost(formatTiming(t, isFunction, average), heat),
-          ...(old && { after: ghost(old.text, old.heat) }),
-        },
-      };
+      // Lines don't break at the spaces inside.
+      const timing = formatTiming(t, isFunction, average), waited = formatWaits(t, isFunction);
+      const texts = [timing && ghost(timing, heat), old && ghost(old.text, old.heat), waited && ghost(waited, " waiting")].filter(Boolean);
+      const range = new monaco.Range(t.line, column, t.line, column);
+      return texts.map((text) => ({ range, options: { showIfCollapsed: true, before: text } }));
     }).concat(hovers) : []);
     // A time behind a long line must not end up outside of the window.
     editor.updateOptions({ wordWrap: functions.length + lines.length ? "on" : "off" });

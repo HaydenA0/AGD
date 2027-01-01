@@ -6,9 +6,14 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"errors"
+	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 )
+
+//go:embed tracker/stacks.c
+var stacksSource []byte
 
 //go:embed tracker/allocations.c
 var allocationsSource []byte
@@ -29,26 +34,32 @@ type allocationCounts struct {
 	total            allocations // also outside of the folder's code
 }
 
+// preloaded is like command, with a library of agd's that the program loads
+// before all others.
+func (how launchOptions) preloaded(program, library string) *exec.Cmd {
+	cmd := how.command(program)
+	if others := how.environment["LD_PRELOAD"]; others != "" {
+		library += ":" + others
+	}
+	cmd.Env = append(cmd.Env, "LD_PRELOAD="+library)
+	return cmd
+}
+
 // countAllocations runs the program once more, with a library that counts every
 // allocation and its call stack. It is the same program that was timed, because
 // the compiler can leave out other allocations in another build.
 func (d *debugger) countAllocations(ctx context.Context, program string, how launchOptions, input string, ended syscall.WaitStatus, progress *progress) (*allocationCounts, error) {
-	library, err := buildLibrary("allocations", allocationsSource, "-lgcc_s")
+	library, err := buildLibrary("allocations", slices.Concat(stacksSource, allocationsSource), "-lgcc_s")
 	if err != nil {
 		return nil, err
 	}
-	cmd := how.command(program)
+	cmd := how.preloaded(program, library)
 	cmd.Stdin = strings.NewReader(input)
-	preload := library
-	if others := how.environment["LD_PRELOAD"]; others != "" {
-		preload += ":" + others
-	}
-	cmd.Env = append(cmd.Env, "LD_PRELOAD="+preload)
 	u := newUnwinder()
 	defer u.close()
-	var stacks []allocatingStack
+	var stacks map[uint32]recordedStack
 	err = countingRun(ctx, cmd, ended, progress, u, func() (err error) {
-		stacks, err = readAllocations(u, library)
+		stacks, err = readStacks(u, library)
 		return err
 	})
 	if err != nil {
@@ -75,37 +86,44 @@ func (d *debugger) countAllocations(ctx context.Context, program string, how lau
 	return counts, nil
 }
 
-type allocatingStack struct {
+// recordedStack is an entry in the table of stacks.c.
+type recordedStack struct {
 	callers []uint64
 	allocations
 }
 
-// readAllocations reads the tables of allocations.c from the program.
-func readAllocations(u *unwinder, library string) ([]allocatingStack, error) {
-	address := uint64(0)
+// exported returns the address of a variable in a library of agd's, in the
+// program that loaded it.
+func (u *unwinder) exported(library, name string) (uint64, error) {
 	for _, m := range u.modules {
 		if m.path != library {
 			continue
 		}
 		file, err := elf.Open(library)
 		if err != nil {
-			return nil, err
+			return 0, err
 		}
 		symbols, err := file.DynamicSymbols()
 		file.Close()
 		if err != nil {
-			return nil, err
+			return 0, err
 		}
 		for _, s := range symbols {
-			if s.Name == "agd_allocations" {
-				address = s.Value + m.bias
+			if s.Name == name {
+				return s.Value + m.bias, nil
 			}
 		}
 	}
-	if address == 0 {
-		return nil, errors.New("this only works for programs that use the system's C library")
+	return 0, errors.New("this only works for programs that use the system's C library")
+}
+
+// readStacks reads the tables of stacks.c from the program. The stacks are by
+// their index.
+func readStacks(u *unwinder, library string) (map[uint32]recordedStack, error) {
+	address, err := u.exported(library, "agd_stacks")
+	if err != nil {
+		return nil, err
 	}
-	var err error
 	read := func(address, size uint64) []byte {
 		data := make([]byte, size)
 		if err == nil {
@@ -119,7 +137,7 @@ func readAllocations(u *unwinder, library string) ([]allocatingStack, error) {
 	if err != nil {
 		return nil, err
 	}
-	if little.Uint64(header[40:]) != 2 { // it never allocated
+	if little.Uint64(header[40:]) != 2 { // there are none
 		return nil, nil
 	}
 	if little.Uint64(header[32:]) > 0 {
@@ -131,8 +149,8 @@ func readAllocations(u *unwinder, library string) ([]allocatingStack, error) {
 	if err != nil {
 		return nil, err
 	}
-	var result []allocatingStack
-	for ; len(stackTable) > 0; stackTable = stackTable[stackSize:] {
+	result := map[uint32]recordedStack{}
+	for index := uint32(0); len(stackTable) > 0; index, stackTable = index+1, stackTable[stackSize:] {
 		if little.Uint64(stackTable) == 0 {
 			continue
 		}
@@ -140,14 +158,14 @@ func readAllocations(u *unwinder, library string) ([]allocatingStack, error) {
 		if depth == 0 || first+depth > uint64(len(pool)/4) {
 			return nil, errors.New("there are too many different call stacks")
 		}
-		s := allocatingStack{allocations: allocations{
+		s := recordedStack{allocations: allocations{
 			Count: little.Uint64(stackTable[24:]), Grown: little.Uint64(stackTable[32:]), Bytes: little.Uint64(stackTable[40:]),
 		}}
 		for i := first; i < first+depth; i++ {
 			// The address after the call can belong to the next line.
 			s.callers = append(s.callers, little.Uint64(callerTable[callerSize*(little.Uint32(pool[4*i:])%callers):])-1)
 		}
-		result = append(result, s)
+		result[index] = s
 	}
 	return result, nil
 }

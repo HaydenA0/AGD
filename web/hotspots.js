@@ -6,6 +6,8 @@ function createHotspots(jump) {
   const list = document.getElementById("hot");
   const way = document.getElementById("way");
   const wayTitle = document.getElementById("way-title");
+  const waiting = document.getElementById("waiting");
+  const waitingTitle = document.getElementById("waiting-title");
   let chosen = null; // path and name
   let latest = 0;
 
@@ -30,6 +32,32 @@ function createHotspots(jump) {
     }));
   }
 
+  // The lines where threads waited, and who had the lock.
+  function showWaits(places, measured) {
+    waiting.hidden = waitingTitle.hidden = !measured;
+    if (!places.length) {
+      waiting.replaceChildren(element("p", "", "The threads hardly waited for each other."));
+      return;
+    }
+    waiting.replaceChildren(...places.flatMap((w) => {
+      const row = element("button", "");
+      const head = element("span", "head");
+      head.append(element("span", "name", w.name || "a closure"), element("span", "value", formatMs(w.ms)));
+      const details = [`${w.path}:${w.at}`, waitingFor(w), many(w.count, "wait")];
+      if (w.threads > 1) details.push(many(w.threads, "thread"));
+      row.append(head, element("span", "details", details.join(" · ")));
+      row.title = `Go to where ${w.threads > 1 ? "the threads" : "the thread"} waited`;
+      row.onclick = () => jump({ path: w.path, line: w.at });
+      const who = (list, text, title) => (list ?? []).filter((h) => h.percent >= 5).map((h) => {
+        const button = element("button", "who", `${text} ${placeOf(h)} (${Math.round(h.percent)}%)`);
+        button.title = title;
+        button.onclick = () => jump({ path: h.path, line: h.at });
+        return button;
+      });
+      return [row, ...who(w.holders, "held by", "Go to where it released the lock"), ...who(w.wakers, "ended by", "Go to where it let the thread go on")];
+    }));
+  }
+
   function choose(f) {
     chosen = f ? key(f) : null;
     for (const row of list.children) row.classList.toggle("selected", row.dataset.key === chosen);
@@ -39,8 +67,9 @@ function createHotspots(jump) {
   return {
     async update() {
       const id = ++latest;
-      const { functions, average } = await request("/api/hotspots").catch(() => ({ functions: [] }));
+      const { functions, average, waits, threads } = await request("/api/hotspots").catch(() => ({ functions: [], waits: [] }));
       if (id !== latest) return;
+      showWaits(waits, threads);
       if (!functions.length) {
         list.replaceChildren(element("p", "", "The profile has no samples in your code. If the program is short, Repeat can help."));
         choose(null);

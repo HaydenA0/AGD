@@ -5,6 +5,11 @@ const number = (n) => n.toLocaleString("en-US");
 const many = (n, word) => `${number(n)} ${word}${n === 1 ? "" : "s"}`;
 const formatBytes = (n) => n < 1000 ? many(n, "byte") : n < 1e6 ? `${(n / 1e3).toPrecision(3)} KB` : n < 1e9 ? `${(n / 1e6).toPrecision(3)} MB` : `${number(Math.round(n / 1e8) / 10)} GB`;
 
+// What threads waited for, as the server names it.
+const waitingFor = (waits) => waits.for === "a pause" ? "sleeping" : `waiting for ${waits.for}`;
+// A function and a line in it. A thread can begin with a closure, without a name.
+const placeOf = ({ path, name, at }) => name ? `${name}() at ${path}:${at}` : `${path}:${at}`;
+
 // Only the average of many runs is exact enough for microseconds.
 function formatMs(ms, average) {
   const us = ms * 1000;
