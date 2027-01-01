@@ -267,6 +267,9 @@ int main(void) { spin(60000); return 0; }
 	if !strings.Contains(message, " µs, was ") || !strings.Contains(message, "different compiler or build options") {
 		t.Error(message)
 	}
+	if p := dbg.profile; p.wall.Seconds()*1000 < p.ms || p.wall > time.Second {
+		t.Errorf("an average run took %v, %v ms of it in the code", p.wall, p.ms)
+	}
 	if got := lineOf(dbg.profileOf(root, "main.c").Functions, 2); got.Before == nil || got.Before.Change != 1 || got.Before.Edited {
 		t.Errorf("%+v %+v", got, got.Before)
 	}
@@ -282,7 +285,7 @@ func TestIterations(t *testing.T) {
 	}
 	save := func(id string, info runInfo, ms float64, functions ...savedCode) {
 		t.Helper()
-		run := &savedRun{ID: id, runInfo: info, Ms: ms, Samples: int(ms), HasCalls: true, Allocations: &allocations{Count: 5}, Files: map[string]savedFile{"a.rs": {Functions: functions}}}
+		run := &savedRun{ID: id, runInfo: info, Ms: ms, WallMs: ms / 2, Samples: int(ms), HasCalls: true, Allocations: &allocations{Count: 5}, Files: map[string]savedFile{"a.rs": {Functions: functions}}}
 		if err := saveRun("/project", run); err != nil {
 			t.Fatal(err)
 		}
@@ -297,6 +300,9 @@ func TestIterations(t *testing.T) {
 	c, err := compareRuns("/project", list[1].Key, "1", "2")
 	if err != nil || c.Change != -1 || len(c.Different) != 0 || len(c.Functions) != 4 {
 		t.Fatalf("%+v, %v", c, err)
+	}
+	if list[1].Runs[0].WallMs != 200 || c.Before.WallMs != 500 || c.After.WallMs != 200 {
+		t.Errorf("wrong wall times: %+v", c)
 	}
 	if f := c.Functions[0]; f.Name != "faster" || f.Change != -1 || !f.Edited || f.Before.Text != "old" || f.After.Ms != 100 {
 		t.Errorf("%+v", f)

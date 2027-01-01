@@ -41,7 +41,8 @@ type savedRun struct {
 	runInfo
 	Repeated    bool         `json:"repeated"` // the times are an average of many runs
 	Exit        int          `json:"exit"`
-	Ms          float64      `json:"ms"` // in the folder's code if repeated, otherwise all
+	Ms          float64      `json:"ms"`     // in the folder's code if repeated, otherwise all
+	WallMs      float64      `json:"wallMs"` // of the whole program; 0 in runs saved before this was there
 	Samples     int          `json:"samples"`
 	Allocations *allocations `json:"allocations"` // nil if unknown
 	HasCalls    bool         `json:"hasCalls"`
@@ -281,7 +282,7 @@ func inputHash(input string) string {
 
 // saved returns the profile the way it is saved.
 func (p *profile) saved(root *os.Root) *savedRun {
-	run := &savedRun{ID: p.id, runInfo: *p.info, Repeated: p.runs > 1, Exit: p.ended.ExitStatus(), Ms: p.ms, Samples: p.samples,
+	run := &savedRun{ID: p.id, runInfo: *p.info, Repeated: p.runs > 1, Exit: p.ended.ExitStatus(), Ms: p.ms, WallMs: p.wall.Seconds() * 1000, Samples: p.samples,
 		AllocationSlowdown: p.counts.allocationSlowdown, CallSlowdown: p.counts.callSlowdown,
 		HasCalls: p.counts.code != nil, Files: map[string]savedFile{}}
 	paths := map[string]bool{}

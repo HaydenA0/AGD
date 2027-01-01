@@ -28,13 +28,22 @@ function createHistory(jump) {
     const thead = document.createElement("thead");
     thead.append(row(...names.map((name) => {
       const th = document.createElement("th");
-      th.textContent = name;
+      th.append(name);
       return th;
     })));
     return thead;
   };
   const heat = (change) => change < 0 ? "better" : change > 0 ? "worse" : "";
   const time = (run) => run.samples ? formatMs(run.ms, run.repeated) : "too short";
+  const wallTime = (run) => run.wallMs ? formatMs(run.wallMs, run.repeated) : "–";
+  const CPU_TITLE = "Time on the CPU, of all threads added up. An average counts only your code.";
+  const WALL_TITLE = "Time from the start to the end of the program, with all waiting. An average also has the time for starting it.";
+  const titled = (text, title) => {
+    const span = document.createElement("span");
+    span.textContent = text;
+    span.title = title;
+    return span;
+  };
   const when = (run) => new Date(run.when).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
   function closeDiff() {
@@ -75,7 +84,8 @@ function createHistory(jump) {
     const percent = c.change && c.before.ms ? c.after.ms >= 2 * c.before.ms ? ` (${number(Math.round(10 * c.after.ms / c.before.ms) / 10)}× as long)`
       : ` (${Math.abs(Math.round(100 * (c.after.ms / c.before.ms - 1)))}% ${c.change < 0 ? "less" : "more"})`
       : c.before.repeated !== c.after.repeated ? "" : c.before.samples && c.after.samples ? " (no clear change)" : "";
-    summary.append("Whole program: ", total, percent, counts);
+    const wall = c.before.wallMs || c.after.wallMs ? [" · ", titled("wall time", WALL_TITLE), ` ${fromTo(wallTime(c.before), wallTime(c.after))}`] : [];
+    summary.append("Whole program: ", titled("CPU time", CPU_TITLE), " ", total, percent, ...wall, counts);
     const parts = [summary];
     if (c.different.length) {
       const warning = document.createElement("p");
@@ -106,7 +116,7 @@ function createHistory(jump) {
       const allocationChange = f.before?.allocations && f.after?.allocations ? Math.sign(f.after.allocations.count - f.before.allocations.count) : 0;
       body.append(row(cell(name), cell(fromTo(ms(f.before, c.before), ms(f.after, c.after)), heat(f.change)), cell(calls(f)), cell(allocations(f), heat(allocationChange)), cell(state)));
     }
-    table.append(head("Function", average ? "Time per run" : "Time", "Calls", "Allocations", ""), body);
+    table.append(head("Function", average ? "CPU time per run" : "CPU time", "Calls", "Allocations", ""), body);
     parts.push(table);
     result.replaceChildren(...parts);
   }
@@ -153,10 +163,10 @@ function createHistory(jump) {
       bar.title = run.change ? `Clearly ${run.change < 0 ? "faster" : "slower"} than the run before it` : "";
       return row(
         choice(run, "before", before, (id) => { before = id; }), choice(run, "after", after, (id) => { after = id; }),
-        cell(when(run)), cell(run.version + (run.baseline ? " (baseline)" : "")), cell(run.repeated ? "average" : "single run"), bar,
+        cell(when(run)), cell(run.version + (run.baseline ? " (baseline)" : "")), cell(run.repeated ? "average" : "single run"), bar, cell(wallTime(run)),
         cell(run.allocations ? number(run.allocations.count) : ""), cell(run.allocations ? formatBytes(run.allocations.bytes) : ""));
     }));
-    runsTable.replaceChildren(head("Before", "After", "When", "Commit", "Measured", "Time", "Allocations", "Memory"), body);
+    runsTable.replaceChildren(head("Before", "After", "When", "Commit", "Measured", titled("CPU time", CPU_TITLE), titled("Wall time", WALL_TITLE), "Allocations", "Memory"), body);
     compare();
   }
   select.onchange = showRuns;

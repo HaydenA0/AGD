@@ -59,6 +59,7 @@ type profile struct {
 	counts    runCounts
 	ms        float64       // of the whole program; of the folder's code if it is an average
 	cpu       time.Duration // the whole run, if it is a single one
+	wall      time.Duration // from the start to the end of the program, on average
 	samples   int
 	threads   bool                         // whether there were several
 	shares    map[sourceLine][]threadShare // only for a part of a threadRecord
@@ -409,7 +410,7 @@ func (d *debugger) measure(ctx context.Context, b *building, program string, how
 	p.ms, p.samples = stacks.total.time.Seconds()*1000, stacks.total.samples
 	p.ended, p.threads = usage.Sys().(syscall.WaitStatus), s.threads
 	cpu := usage.UserTime() + usage.SystemTime()
-	p.cpu = cpu
+	p.cpu, p.wall = cpu, wall
 	if p.threads && cpu > wall {
 		message = fmt.Sprintf("Ran %s, and used the CPU for %s in all threads together", duration(wall), duration(cpu))
 	} else {
@@ -536,15 +537,17 @@ func (d *debugger) measureRepeated(ctx context.Context, again *profiledRun) (*pr
 	shortest := min(max(length/8, 30*time.Microsecond), 100*time.Microsecond)
 	stacks := newStackCounter()
 	runs := 0
-	var cpu time.Duration
+	var cpu, wall time.Duration
 	for start := time.Now(); ctx.Err() == nil && (runs == 0 || time.Since(start) < repeatTime); {
 		cmd := command()
 		s, err := startSampled(cmd, shortest)
 		if err != nil {
 			return nil, "", err
 		}
+		began := time.Now()
 		u.attach(cmd.Process.Pid)
 		sampleRun(ctx, cmd, s, u, stacks, make(chan struct{}))
+		took := time.Since(began)
 		s.close()
 		if ctx.Err() != nil {
 			break
@@ -553,12 +556,14 @@ func (d *debugger) measureRepeated(ctx context.Context, again *profiledRun) (*pr
 			return nil, message, nil
 		}
 		runs++
+		wall += took
 		cpu += cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()
 	}
 	if ctx.Err() != nil {
 		return nil, "Stopped", nil // the last run is cut off, which would distort the average
 	}
 	p := stacks.profile(u, d.folder, runs)
+	p.wall = wall / time.Duration(runs)
 	average := cpu / time.Duration(runs)
 	each := weight(time.Hour, shortest) / time.Duration(runs)
 	if stacks.own.samples == 0 {

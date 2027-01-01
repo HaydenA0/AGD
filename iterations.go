@@ -26,7 +26,8 @@ type runShort struct {
 	When        time.Time    `json:"when"`
 	Version     string       `json:"version"`
 	Repeated    bool         `json:"repeated"`
-	Ms          float64      `json:"ms"`
+	Ms          float64      `json:"ms"`     // on the CPU, in all threads together
+	WallMs      float64      `json:"wallMs"` // 0 if unknown
 	Samples     int          `json:"samples"`
 	Allocations *allocations `json:"allocations"`
 	Baseline    bool         `json:"baseline"`
@@ -34,7 +35,7 @@ type runShort struct {
 }
 
 func (r *savedRun) short() runShort {
-	return runShort{ID: r.ID, When: r.Began, Version: r.version(), Repeated: r.Repeated, Ms: r.Ms, Samples: r.Samples, Allocations: r.Allocations}
+	return runShort{ID: r.ID, When: r.Began, Version: r.version(), Repeated: r.Repeated, Ms: r.Ms, WallMs: r.WallMs, Samples: r.Samples, Allocations: r.Allocations}
 }
 
 func benchmarksFolder(project string) (string, error) {
