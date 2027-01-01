@@ -6,17 +6,27 @@ import bisect
 import collections
 import json
 import os
+import re
 import struct
 import traceback
 
 import lldb
 
 MAX_CALLS = 12
-MAX_OBJECTS = 150
-MAX_ROWS = 32  # elements drawn of an array of structs or pointers
-MAX_CELLS = 64  # elements drawn of an array of plain values
+MAX_OBJECTS = 400  # the most that the view can ask for
 MAX_TEXT = 60
 MAX_HEAP = 64 << 20
+MAX_LIST = 200000  # nodes of a linked list that are followed
+MAX_COUNTED = 60000  # hidden objects that are counted
+
+# Long sequences are drawn as their first and last items with a gap between:
+# (drawn completely up to this length, first items, last items)
+LIST_ENDS = (12, 6, 3)
+ROW_ENDS = (12, 6, 2)  # arrays of structs or pointers
+CELL_ENDS = (40, 20, 4)  # arrays of plain values
+
+# The types of the objects drawn so far, to start from one of them later.
+known_objects = {}  # key -> (pointee type, numbers next to the pointer)
 
 
 Record = collections.namedtuple("Record", "address size allocated_by freed_by number")
@@ -62,6 +72,64 @@ class Records:
         return None
 
 
+def pick(count, ends, points, windows):
+    """Returns which of count items to draw: the first and last ones, those
+    around points, and the windows that the user opened."""
+    complete, first, last = ends
+    if count <= complete:
+        return list(range(count))
+    picked = set(range(first)) | set(range(count - last, count))
+    for point in points:
+        picked.update(range(max(0, point - 1), min(count, point + 2)))
+    for start, end in windows:
+        picked.update(range(max(0, start), min(count, end, start + 500)))
+    picked = sorted(picked)
+    # A gap of one or two items would take as much space as the items.
+    result = []
+    for i in picked:
+        if result and 1 < i - result[-1] <= 3:
+            result.extend(range(result[-1] + 1, i))
+        result.append(i)
+    return result
+
+
+class Layout:
+    """Where a type has pointers, to follow them without LLDB's slow values."""
+
+    cache = {}
+
+    def __init__(self, kind):
+        self.name = kind.GetName()
+        self.pointers = []  # (offset, field name, pointee type)
+        self.collect(kind, 0, "")
+        self.own = [(offset, name) for offset, name, pointee in self.pointers if pointee.GetCanonicalType().GetName() == self.name]
+
+    @classmethod
+    def of(cls, kind):
+        kind = kind.GetCanonicalType()
+        name = kind.GetName()
+        if name not in cls.cache:
+            cls.cache[name] = cls(kind)
+        return cls.cache[name]
+
+    def collect(self, kind, offset, name):
+        kind = kind.GetCanonicalType()
+        kind_class = kind.GetTypeClass()
+        if kind_class == lldb.eTypeClassPointer:
+            pointee = kind.GetPointeeType()
+            if is_record(pointee) or pointee.GetCanonicalType().GetTypeClass() == lldb.eTypeClassPointer:
+                self.pointers.append((offset, name, pointee))
+        elif is_record(kind):
+            for i in range(kind.GetNumberOfFields()):
+                field = kind.GetFieldAtIndex(i)
+                self.collect(field.GetType(), offset + field.GetOffsetInBytes(), field.GetName() or "")
+        elif kind_class == lldb.eTypeClassArray:
+            element = kind.GetArrayElementType()
+            size = max(element.GetByteSize(), 1)
+            for i in range(min(kind.GetByteSize() // size, 64)):
+                self.collect(element, offset + i * size, name)
+
+
 class Memory:
     """The program's memory regions and, for glibc, its malloc chunks."""
 
@@ -77,6 +145,7 @@ class Memory:
                 name = parts[5].strip() if len(parts) > 5 else ""
                 if "r" in parts[1]:
                     self.regions.append((start, end, name))
+        self.blocks = {}  # 64 KB pieces that were read already
         self.chunks = []  # where the memory returned by malloc starts
         self.sizes = []  # and how much of it is usable
         for start, end, name in self.regions:
@@ -87,6 +156,19 @@ class Memory:
         error = lldb.SBError()
         data = self.process.ReadMemory(address, size, error)
         return data if error.Success() else None
+
+    def word(self, address):
+        """Returns the 8 bytes at address as a number, or None."""
+        block = address >> 16
+        if block not in self.blocks:
+            region = self.region(address)
+            start = max(block << 16, region[0]) if region else 0
+            end = min((block + 1) << 16, region[1]) if region else 0
+            self.blocks[block] = (start, self.read(start, end - start) if region else None)
+        start, data = self.blocks[block]
+        if data is None or not 0 <= address - start <= len(data) - 8:
+            return None
+        return struct.unpack_from("<Q", data, address - start)[0]
 
     def region(self, address):
         for region in self.regions:
@@ -150,18 +232,34 @@ class Box:
         self.details = {}
 
 
+class List:
+    """A linked list: the addresses of its nodes."""
+
+    def __init__(self, kind, nodes, link, endless):
+        self.kind, self.nodes, self.link, self.endless = kind, nodes, link, endless
+        self.gaps = []  # (first hidden index, index after the last one)
+
+
 class Graph:
-    def __init__(self, target, thread, folder, opened, closed):
+    def __init__(self, target, thread, options):
+        folder = options["folder"]
         self.target = target
         self.thread = thread
         self.folder = os.path.join(folder, "")
-        self.opened, self.closed = set(opened), set(closed)
+        self.opened, self.closed = set(options["opened"]), set(options["closed"])
+        self.focus = options["focus"]
+        self.windows = options["windows"]
+        self.limit = max(1, min(options["limit"], MAX_OBJECTS))
         self.memory = Memory(target)
         self.describe = places(target, folder)
         self.calls = []
         self.variables = []
         self.objects = {}  # address -> Box
-        self.queue = []  # (pointer row, whether to go on from there)
+        self.queue = collections.deque()  # (pointer row, whether to go on from there)
+        self.points = set()  # the addresses that variables lead to
+        self.lists = []  # not drawn yet
+        self.members = {}  # address -> (List, index)
+        self.gaps = []
         self.truncated = False
 
     # Rows
@@ -196,17 +294,57 @@ class Graph:
         count = kind.GetByteSize() // max(element.GetByteSize(), 1)
         if is_char(element):
             row["text"] = self.text(value.GetLoadAddress(), count) or "?"
-            return
-        element_class = element.GetCanonicalType().GetTypeClass()
-        nested = is_record(element) or element_class in (lldb.eTypeClassPointer, lldb.eTypeClassArray)
-        shown = min(count, MAX_ROWS if nested else MAX_CELLS)
-        if count > shown:
-            row["more"] = count - shown
-        if nested:
-            for i in range(shown):
-                self.add_rows(box, value.GetChildAtIndex(i), "[%d]" % i, "%s/%d" % (path, i), level)
         else:
-            row["cells"] = [plain(value.GetChildAtIndex(i)).GetValue() or "?" for i in range(shown)]
+            self.add_array(box, row, value.GetLoadAddress(), element, count, path, level)
+
+    def add_array(self, box, row, address, element, count, path, level):
+        size = max(element.GetByteSize(), 1)
+        element_class = element.GetCanonicalType().GetTypeClass()
+        points = [(p - address) // size for p in self.points if address <= p < address + count * size]
+        key = "%s|%s" % (box.key, path)
+        windows = self.windows.get(key, [])
+
+        def child(i):
+            return self.target.CreateValueFromAddress("[%d]" % i, lldb.SBAddress(address + i * size, self.target), element)
+
+        if not is_record(element) and element_class not in (lldb.eTypeClassPointer, lldb.eTypeClassArray):
+            row["at"] = pick(count, CELL_ENDS, points, windows)
+            row["cells"] = [plain(child(i)).GetValue() or "?" for i in row["at"]]
+            row["count"], row["sequence"] = count, key
+            return
+
+        # Runs of NULL, like the empty buckets of a hash map, become one item.
+        items = [(i, i + 1) for i in range(count)] if count <= 2 or element_class != lldb.eTypeClassPointer else []
+        if not items:
+            for i in range(count):
+                null = self.memory.word(address + i * 8) == 0
+                if null and items and was_null:
+                    items[-1] = (items[-1][0], i + 1)
+                else:
+                    items.append((i, i + 1))
+                was_null = null
+        starts = [start for start, _ in items]
+
+        def item(i):
+            return bisect.bisect_right(starts, i) - 1
+
+        picked = pick(len(items), ROW_ENDS, [item(p) for p in points], [(item(a), item(b - 1) + 1) for a, b in windows])
+        following = 0
+        for i in picked:
+            start, end = items[i]
+            self.add_gap_row(box, key, following, start, count, level)
+            following = end
+            if end - start > 2:
+                box.rows.append({"path": "%s/%d" % (path, start), "level": level, "name": "[%d … %d]" % (start, end - 1), "type": "", "text": "NULL"})
+            else:
+                for n in range(start, end):
+                    self.add_rows(box, child(n), "[%d]" % n, "%s/%d" % (path, n), level)
+        self.add_gap_row(box, key, following, count, count, level)
+
+    def add_gap_row(self, box, key, start, end, count, level):
+        if end > start:
+            box.rows.append({"path": "%s/gap%d" % (key, start), "level": level, "name": "", "type": "", "text": "",
+                             "gap": {"sequence": key, "from": start, "to": end, "count": count}})
 
     def fill_pointer(self, row, value, pointee, numbers):
         address = value.GetValueAsUnsigned()
@@ -286,13 +424,18 @@ class Graph:
             count, exact = max(record.size // size, 1), True
         else:
             count, exact = self.count_elements(row, size, usable) if usable else (1, True)
-        if count > 1:
-            kind = kind.GetArrayType(min(count, 1 << 20))
-        value = self.target.CreateValueFromAddress("object", lldb.SBAddress(start, self.target), kind)
         box = Box("%x" % start, start, max(usable, size))
         box.title = row["_pointee"].GetName() + ("[%s%d]" % ("" if exact else "up to ", count) if count > 1 else "")
-        box.region = "heap" if usable or record else "static"
-        self.add_rows(box, value, "")
+        box.region = "heap" if self.memory.chunk(start) else "static"
+        box.kind, box.count = kind, count
+        known_objects[box.key] = (kind, row["_numbers"])
+        if count > 1:
+            first = {"path": "", "level": 0, "name": "", "type": box.title, "text": "", "_address": start, "_size": count * size}
+            box.rows.append(first)
+            self.add_array(box, first, start, kind, count, "", 1)
+        else:
+            value = self.target.CreateValueFromAddress("object", lldb.SBAddress(start, self.target), kind)
+            self.add_rows(box, value, "")
         if record:
             box.details = {"bytes": record.size, "allocated": self.describe(record.allocated_by)}
             if record.size < size:
@@ -305,33 +448,137 @@ class Graph:
         return box
 
     def find(self, address):
+        if address in self.objects:
+            return self.objects[address]
         for box in list(self.objects.values()) + self.variables:
             if box.address <= address < box.address + max(box.size, 1):
                 return box
         return None
 
+    # Linked lists
+
+    def next_link(self, box):
+        """Returns the offset of the pointer to the next node, or None if the
+        object isn't the node of a list."""
+        if box.count != 1 or not is_record(box.kind) or "freed" in box.details:
+            return None
+        own = Layout.of(box.kind).own
+        if len(own) == 1:
+            return own[0][0]
+        if len(own) != 2:
+            return None
+        # With two links it is either a doubly linked list or a tree. In a list,
+        # the node that one of them leads to has the other one leading back.
+        word = self.memory.word
+        back = []
+        for (offset, _), (other, _) in (own, own[::-1]):
+            neighbor = word(box.address + offset)
+            if neighbor and word(neighbor + other) == box.address:
+                back.append(offset)
+        if not back:
+            return None
+        for (offset, _), (_, name) in (own, own[::-1]):
+            if re.search("prev|back|before", name, re.IGNORECASE):
+                return offset
+        return back[0]
+
+    def add_list(self, box, link):
+        """Follows the list from box on. It is drawn later by draw_list."""
+        nodes, seen = [box.address], {box.address}
+        endless = False
+        records = self.memory.records.latest
+        while True:
+            last = nodes[-1]
+            record = records.get(last)
+            if (len(nodes) > 1 and "%x" % last in self.closed) or (record and record.freed_by):
+                break
+            address = self.memory.word(last + link)
+            if not address or address in seen or self.memory.word(address + link) is None:
+                break
+            if address in self.members:
+                # Another variable led to the rest of this list earlier.
+                rest, index = self.members[address]
+                if rest in self.lists and index == 0 and rest.link == link:
+                    self.lists.remove(rest)
+                    nodes += rest.nodes
+                    endless = rest.endless
+                else:
+                    self.points.add(address)
+                break
+            if len(nodes) == MAX_LIST:
+                endless = True
+                break
+            nodes.append(address)
+            seen.add(address)
+        found = List(box.kind, nodes, link, endless)
+        for i, address in enumerate(nodes):
+            self.members[address] = (found, i)
+        self.lists.append(found)
+
+    def draw_list(self, found):
+        nodes = found.nodes
+        key = "list/%x" % nodes[0]
+        # Everything that is drawn already has to be part of it.
+        points = [i for i in (self.members[p][1] for p in self.points | self.objects.keys() if self.members.get(p, (None,))[0] is found) if i > 0]
+        picked = pick(len(nodes), LIST_ENDS, points, self.windows.get(key, []))
+        following = 0
+        for i in picked:
+            if i > following:
+                found.gaps.append((following, i))
+                self.gaps.append({"key": "gap/%x" % nodes[following], "address": nodes[following], "next": nodes[i],
+                                  "gap": {"sequence": key, "from": following, "to": i, "count": len(nodes), "endless": found.endless}})
+            following = i + 1
+            address = nodes[i]
+            box = self.objects.get(address)
+            if box is None:
+                row = {"_pointee": found.kind, "_numbers": ()}
+                chunk = self.memory.chunk(address)
+                box = self.add_object(row, *chunk) if chunk and chunk[0] == address else self.add_object(row, address, 0)
+            if len(picked) < len(nodes):
+                box.details.update(index=i, sequence=key)
+            box.visited = True
+            box.opened = i == 0 or box.key not in self.closed
+            if box.opened:
+                # Going back would draw all earlier nodes one by one.
+                back = {address + offset for offset, _ in Layout.of(found.kind).own if offset != found.link}
+                self.queue.extend((row, True) for row in box.rows if "_target" in row and row.get("_address") not in back)
+
+    # Following pointers
+
     def visit(self, box, go_on):
         box.opened = box.key in self.opened or (go_on and box.key not in self.closed)
-        if box.opened:
-            self.queue += [(row, True) for row in box.rows if "_target" in row]
+        if not box.opened:
+            return
+        link = self.next_link(box)
+        if link is not None and box.address not in self.members:
+            self.add_list(box, link)
+        else:
+            self.queue.extend((row, True) for row in box.rows if "_target" in row)
 
     def follow(self):
         later = []  # pointers into the middle of something
-        while self.queue or later:
+        while True:
+            direct = True
             if self.queue:
-                row, go_on = self.queue.pop(0)
-                direct = True
-            else:
+                row, go_on = self.queue.popleft()
+            elif self.lists:
+                self.draw_list(self.lists.pop(0))
+                continue
+            elif later:
                 row, go_on = later.pop(0)
                 direct = False
+            else:
+                return
             address = row["_target"]
             box = self.find(address)
+            if box is None and address in self.members:
+                continue
             if box is None:
                 chunk = self.memory.chunk(address)
                 if chunk and chunk[0] != address and direct:
                     later.append((row, go_on))
                     continue
-                if len(self.objects) == MAX_OBJECTS:
+                if len(self.objects) >= self.limit:
                     self.truncated = True
                     continue
                 if chunk and (address - chunk[0]) % row["_pointee"].GetByteSize() == 0:
@@ -345,34 +592,78 @@ class Graph:
                 box.visited = True
                 self.visit(box, go_on)
 
+    def start_from_focus(self):
+        """Draws only what the chosen object leads to. Returns whether it can."""
+        if not self.focus or self.focus not in known_objects:
+            return False
+        address = int(self.focus, 16)
+        region = self.memory.region(address)
+        if region is None:
+            return False
+        kind, numbers = known_objects[self.focus]
+        self.closed.discard(self.focus)
+        self.queue.append(({"_target": address, "_pointee": kind, "_numbers": numbers, "_region": region}, True))
+        return True
+
     def build(self):
         self.add_calls()
         for box in self.variables:
-            direct = len(box.rows) == 1 and "_target" in box.rows[0]
-            if direct:
-                self.queue.append((box.rows[0], False))
-            elif box.opened:
-                self.queue += [(row, True) for row in box.rows if "_target" in row]
+            self.points.update(row["_target"] for row in box.rows if "_target" in row)
+        focused = self.start_from_focus()
+        if not focused:
+            for box in self.variables:
+                direct = len(box.rows) == 1 and "_target" in box.rows[0]
+                if direct:
+                    self.queue.append((box.rows[0], False))
+                elif box.opened:
+                    self.queue.extend((row, True) for row in box.rows if "_target" in row)
         self.follow()
-        for box in self.variables + list(self.objects.values()):
-            box.links = False
+
+        self.counted = set(self.objects) | set(self.members)
+        # Objects first: hidden ones count for the object before them, and not for
+        # a variable far away.
+        for box in list(self.objects.values()) + self.variables:
+            box.links = box.cut = False
             for row in box.rows:
                 if "_target" in row and not row.get("invalid"):
                     box.links = True
                     self.link(row)
+                    # It is open, but there was no room left for what follows.
+                    box.cut = box.cut or (box.opened and row.get("hidden", False))
         # A plain pointer variable has nothing to open: what it points to does.
         for call in self.calls:
             call["variables"] = [self.output(b, links=b.links and len(b.rows) > 1) for b in call["variables"]]
-        objects = [dict(self.output(b, links=b.links), title=b.title, region=b.region, address="0x%x" % b.address, **b.details) for b in self.objects.values()]
-        return {"calls": self.calls, "objects": objects, "truncated": self.truncated,
+        objects = [dict(self.output(b, links=b.links), title=b.title, region=b.region, address="0x%x" % b.address,
+                        cut=b.cut, label=self.label(b), **b.details) for b in self.objects.values()]
+        for gap in self.gaps:
+            row = {"path": "", "level": 0, "name": "", "type": "", "text": "", "to": {"box": "%x" % gap["next"], "path": ""}}
+            objects.append({"key": gap["key"], "gap": gap["gap"], "rows": [row], "open": True, "links": False, "title": "", "region": "heap"})
+        return {"calls": self.calls, "objects": objects, "truncated": self.truncated, "focused": focused,
                 "tracked": self.memory.records.found, "overflow": self.memory.records.overflow}
+
+    def label(self, box):
+        """Returns the values that stand for a node when it is drawn small."""
+        if box.count != 1 or not is_record(box.kind) or not Layout.of(box.kind).own:
+            return None
+        values = [row["text"] for row in box.rows if row["level"] == 1 and row["text"] and "_target" not in row
+                  and "to" not in row and row["text"] != "NULL" and not row["text"].startswith("0x")]
+        return ": ".join(values[:2])
 
     def link(self, row):
         """Sets what the pointer leads to, if that is drawn."""
         address = row["_target"]
         box = self.find(address)
+        if box is None and address in self.members:
+            found, index = self.members[address]
+            for start, end in found.gaps:
+                if start <= index < end:
+                    row["to"] = {"box": "gap/%x" % found.nodes[start], "path": ""}
+                    return
         if box is None:
             row["hidden"] = True
+            row["start"] = "%x" % address  # the user can start from there
+            known_objects.setdefault(row["start"], (row["_pointee"], row["_numbers"]))
+            row["behind"], row["uncounted"] = self.count(address, row["_pointee"])
             return
         path = ""
         if address != box.address:
@@ -381,6 +672,35 @@ class Graph:
                     path = other["path"]
                     break
         row["to"] = {"box": box.key, "path": path}
+
+    def count(self, address, kind):
+        """Counts the objects from address on that aren't drawn. Returns the
+        number, and whether there are more."""
+        found = 0
+        todo = [(address, kind)]
+        while todo:
+            address, kind = todo.pop()
+            if address in self.counted:
+                continue
+            if len(self.counted) > MAX_COUNTED + len(self.objects) + len(self.members):
+                return found, True
+            if self.memory.word(address) is None:
+                continue
+            self.counted.add(address)
+            found += 1
+            for offset, _, pointee in Layout.of(kind).pointers:
+                target = self.memory.word(address + offset)
+                if target:
+                    todo.append((target, pointee))
+            if not is_record(kind) and kind.GetCanonicalType().GetTypeClass() == lldb.eTypeClassPointer:
+                chunk = self.memory.chunk(address)
+                pointee = kind.GetCanonicalType().GetPointeeType()
+                if chunk and is_record(pointee):
+                    for i in range(1, min(chunk[1] // 8, MAX_COUNTED)):
+                        target = self.memory.word(address + i * 8)
+                        if target:
+                            todo.append((target, pointee))
+        return found, False
 
     def output(self, box, links):
         rows = [{k: v for k, v in row.items() if not k.startswith("_")} for row in box.rows]
@@ -410,7 +730,7 @@ def places(target, folder):
 
 
 def agd_graph(target, thread, options):
-    return Graph(target, thread, options["folder"], options["opened"], options["closed"]).build()
+    return Graph(target, thread, options).build()
 
 
 def agd_bad_free_info(target, thread, options):

@@ -80,8 +80,21 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .graph-world svg > path.changed { stroke: #ffc34d; stroke-width: 2.5; }
 .graph-world svg > path.freed { stroke: #f48771; stroke-dasharray: 5 4; }
 .graph-world svg > path.hovered { stroke: #ffffff; stroke-width: 2.5; }
-.graph-note { position: absolute; left: 12px; bottom: 10px; color: #b0b0b0; white-space: pre-wrap; }
-.graph-fit { position: absolute; top: 8px; right: 8px; padding: 3px 10px; border: 0; background: #3c3c3c; color: inherit; cursor: pointer; }
+.graph-note { position: absolute; left: 0; bottom: 0; padding: 6px 12px; background: #1a1a1ce0; color: #b0b0b0; white-space: pre-wrap; }
+#graph-view button { padding: 3px 10px; border: 0; background: #3c3c3c; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
+#graph-view button:hover:enabled { background: #505055; }
+.graph-tools { position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; }
+#graph-view .graph-tools [aria-pressed="true"] { background: #04395e; }
+.graph-trail { position: absolute; top: 8px; left: 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: calc(100% - 200px); }
+#graph-view .graph-trail button:disabled { background: none; color: #ffffff; font-weight: 600; cursor: default; }
+.graph-popup, .graph-card { position: absolute; z-index: 3; display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid #5a5a60; background: #252526; box-shadow: 0 4px 16px #000000a0; cursor: default; }
+.graph-popup[hidden], .graph-card[hidden], .graph-trail[hidden], .graph-stack[hidden] { display: none; }
+.graph-popup > div { display: flex; gap: 6px; align-items: center; }
+.graph-popup input { flex: 1; width: 10ch; padding: 3px 6px; border: 1px solid #5a5a60; background: #1e1e1e; color: inherit; font: inherit; }
+.graph-card { right: 8px; bottom: 8px; pointer-events: none; white-space: pre-wrap; }
+.graph-card.left { right: auto; left: 8px; }
+.graph-card .unset { color: #a0a0a0; }
+.graph-card .toggle { display: none; }
 .graph-heading { position: absolute; top: 0; color: #909090; font-weight: 600; white-space: nowrap; }
 .graph-stack { position: absolute; top: 0; left: 0; display: flex; flex-direction: column; gap: 12px; width: max-content; }
 .graph-stack .graph-heading { position: static; }
@@ -96,6 +109,22 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .graph-box.freed { border: 1px dashed #f48771; }
 .graph-box.freed .graph-row:not(.title) { opacity: 0.45; }
 .graph-row .warning { color: #f48771; font-weight: 600; }
+.graph-box.object:hover { z-index: 1; }
+.graph-box.start { box-shadow: 0 0 0 2px #007acc; }
+.graph-box.small { box-sizing: border-box; min-width: 26px; height: 26px; padding: 0 8px; border-width: 1.5px; border-radius: 13px; line-height: 23px; text-align: center; }
+.graph-label { display: block; font-size: 14px; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graph-label.changed { color: #ffc34d; font-weight: 600; }
+.graph-box.small.freed .graph-label { opacity: 0.6; }
+.graph-box.small.warning { border-color: #f48771; }
+.graph-index { position: absolute; top: 100%; left: 0; right: 0; color: #909090; font-size: 10px; line-height: 12px; text-align: center; pointer-events: none; }
+#graph-view .graph-more { position: absolute; top: 50%; left: 100%; margin-left: 5px; padding: 0 6px; border-radius: 9px; background: #37373d; color: #b0b0b0; font-size: 11px; line-height: 18px; white-space: nowrap; transform: translateY(-50%); }
+#graph-view button.graph-more { background: #04395e; color: #ffffff; }
+#graph-view .graph-start { position: absolute; right: 0; bottom: 100%; z-index: 2; display: none; background: #007acc; color: #ffffff; line-height: 16px; transform: scale(var(--unzoom)); transform-origin: 100% 100%; }
+#graph-view .graph-box:hover > .graph-start { display: block; }
+.graph-box.gap { border: 0; background: none; }
+#graph-view .graph-gap { padding: 2px 8px; border: 1px dashed #6a6a70; border-radius: 11px; background: #252526; color: #b0b0b0; }
+#graph-view .cells .graph-gap { margin: 0 4px; padding: 0 6px; line-height: 14px; }
+.wanted { outline: 2px solid #ffc34d; outline-offset: 2px; }
 .graph-box.leaving { opacity: 0; }
 .graph-box.added { outline: 2px solid #6fd08c; }
 .graph-box.links { cursor: pointer; }

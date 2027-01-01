@@ -9,22 +9,43 @@ import (
 	"os"
 )
 
+// defaultObjects is how many objects are drawn until the user asks for more.
+// About this many can be read without zooming: five levels of a binary tree.
+const defaultObjects = 32
+
 // graphScript walks the program's memory inside LLDB. Following every pointer
 // with DAP requests would take several requests per object.
 //
 //go:embed graph.py
 var graphScript []byte
 
-// graph returns what the "Structures and links" view draws, as JSON. opened and
-// closed are the keys of boxes whose links the user showed or hid.
-func (d *debugger) graph(opened, closed []string) (json.RawMessage, error) {
+// graphOptions is what the user chose to see in the "Structures and links" view.
+type graphOptions struct {
+	Opened []string `json:"opened"` // keys of boxes whose links are shown
+	Closed []string `json:"closed"` // and hidden
+	Focus  string   `json:"focus"`  // key of the object to start from, or empty
+	// Parts of long lists and arrays to show besides their ends, as pairs of
+	// the first index and the one after the last.
+	Windows map[string][][2]int `json:"windows"`
+	Limit   int                 `json:"limit"` // how many objects to draw
+}
+
+// graph returns what the "Structures and links" view draws, as JSON.
+func (d *debugger) graph(o graphOptions) (json.RawMessage, error) {
 	s, _, err := d.stoppedSession()
 	if err != nil {
 		return nil, err
 	}
+	if o.Windows == nil {
+		o.Windows = map[string][][2]int{}
+	}
+	if o.Limit == 0 {
+		o.Limit = defaultObjects
+	}
 	var result json.RawMessage
 	err = d.query(s, "agd_graph", map[string]any{
-		"opened": append([]string{}, opened...), "closed": append([]string{}, closed...),
+		"opened": append([]string{}, o.Opened...), "closed": append([]string{}, o.Closed...),
+		"focus": o.Focus, "windows": o.Windows, "limit": o.Limit,
 	}, &result)
 	return result, err
 }

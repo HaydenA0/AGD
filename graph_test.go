@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -12,9 +13,22 @@ type graphRow struct {
 	Cells                  []string
 	Unset, Invalid, Hidden bool
 	To                     *struct{ Box, Path string }
+	At                     []int
+	Behind                 int
+	Start                  string
+	Gap                    *graphGap
+}
+
+type graphGap struct {
+	Sequence        string
+	From, To, Count int
 }
 
 type graphBox struct {
+	Gap                *graphGap
+	Index              *int
+	Label              string
+	Cut                bool
 	Key, Title, Region string
 	Open, Links        bool
 	Rows               []graphRow
@@ -27,13 +41,18 @@ type graphData struct {
 		Name      string
 		Variables []graphBox
 	}
-	Objects            []graphBox
-	Truncated, Tracked bool
+	Objects                     []graphBox
+	Truncated, Tracked, Focused bool
 }
 
 func getGraph(t *testing.T, dbg *debugger, opened, closed []string) graphData {
 	t.Helper()
-	data, err := dbg.graph(opened, closed)
+	return getGraphWith(t, dbg, graphOptions{Opened: opened, Closed: closed})
+}
+
+func getGraphWith(t *testing.T, dbg *debugger, options graphOptions) graphData {
+	t.Helper()
+	data, err := dbg.graph(options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,28 +254,192 @@ func TestGraphPointers(t *testing.T) {
 	}
 }
 
-func TestGraphLimit(t *testing.T) {
-	t.Parallel()
-	dbg := build(t, "main.c", `#include <stdlib.h>
+const bigSource = `#include <stdlib.h>
 struct node { int value; struct node *next; };
+struct twin { struct twin *next, *prev; int value; };
+struct tree { int key; struct tree *left, *right; };
+struct tree *grow(int low, int high) {
+    if (low > high) return 0;
+    struct tree *t = malloc(sizeof *t);
+    t->key = (low + high) / 2;
+    t->left = grow(low, t->key - 1);
+    t->right = grow(t->key + 1, high);
+    return t;
+}
 int main(void) {
-    struct node *head = 0;
-    for (int i = 0; i < 5000; i++) {
+    struct node *list = 0, *middle = 0;
+    for (int i = 4999; i >= 0; i--) {
         struct node *n = malloc(sizeof *n);
         n->value = i;
-        n->next = head;
-        head = n;
+        n->next = list;
+        list = n;
+        if (i == 3000) middle = n;
     }
-    return head->value;
+    struct twin *first = 0;
+    for (int i = 99; i >= 0; i--) {
+        struct twin *n = calloc(1, sizeof *n);
+        n->value = i;
+        n->next = first;
+        if (first) first->prev = n;
+        first = n;
+    }
+    struct tree *tree = grow(1, 1023);
+    struct node **buckets = calloc(1000, sizeof *buckets);
+    buckets[0] = list;
+    buckets[500] = middle;
+    int *numbers = malloc(10000 * sizeof(int));
+    for (int i = 0; i < 10000; i++) numbers[i] = i;
+    int *inside = &numbers[7000];
+    return *inside + first->value + tree->key;
 }
-`, "gcc", "-g", "-O0")
-	if err := dbg.start("prog", map[string][]int{"main.c": {11}}, false); err != nil {
+`
+
+func startBig(t *testing.T) *debugger {
+	dbg := build(t, "main.c", bigSource, "gcc", "-g", "-O0")
+	if err := dbg.start("prog", map[string][]int{"main.c": {37}}, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, dbg, "stopped")
-	key := getGraph(t, dbg, nil, nil).Objects[0].Key
-	g := getGraph(t, dbg, []string{key}, nil)
-	if len(g.Objects) != 150 || !g.Truncated {
+	return dbg
+}
+
+func TestGraphLongLists(t *testing.T) {
+	t.Parallel()
+	dbg := startBig(t)
+	list := getGraph(t, dbg, nil, nil).variable(t, 0, "list").Rows[0].To.Box
+
+	// walk lists the values from the variable on, with gaps as from-to.
+	walk := func(g graphData, name string) string {
+		text := ""
+		o := g.object(t, g.variable(t, 0, name).Rows[0])
+		for {
+			next := o.Rows[0]
+			if o.Gap != nil {
+				text += fmt.Sprintf("(%d-%d) ", o.Gap.From, o.Gap.To)
+			} else {
+				text += o.row(t, "value").Text + " "
+				next = o.row(t, "next")
+			}
+			if next.To == nil {
+				return text
+			}
+			o = g.object(t, next)
+		}
+	}
+	g := getGraph(t, dbg, []string{list}, nil)
+	want := "0 1 2 3 4 5 (6-2999) 2999 3000 3001 (3002-4997) 4997 4998 4999 "
+	if got := walk(g, "list"); got != want {
+		t.Errorf("list: %s", got)
+	}
+	// The order in which the two are found must not matter.
+	middle := g.variable(t, 0, "middle").Rows[0].To.Box
+	g = getGraph(t, dbg, []string{middle, list}, nil)
+	if got := walk(g, "list"); got != want {
+		t.Errorf("list with middle open: %s", got)
+	}
+
+	// Opening a part of the gap.
+	var gap *graphGap
+	for _, o := range g.Objects {
+		if o.Gap != nil && o.Gap.From == 6 {
+			gap = o.Gap
+		}
+	}
+	if gap == nil || gap.Count != 5000 {
+		t.Fatalf("gap: %+v", gap)
+	}
+	g = getGraphWith(t, dbg, graphOptions{Opened: []string{list}, Windows: map[string][][2]int{gap.Sequence: {{1000, 1003}}}})
+	if got := walk(g, "list"); got != "0 1 2 3 4 5 (6-1000) 1000 1001 1002 (1003-2999) 2999 3000 3001 (3002-4997) 4997 4998 4999 " {
+		t.Errorf("list with a window: %s", got)
+	}
+
+	// A doubly linked list isn't a tree.
+	first := g.variable(t, 0, "first").Rows[0].To.Box
+	g = getGraph(t, dbg, []string{first}, nil)
+	if got := walk(g, "first"); got != "0 1 2 3 4 5 (6-97) 97 98 99 " {
+		t.Errorf("doubly linked list: %s", got)
+	}
+}
+
+func TestGraphStartInsideList(t *testing.T) {
+	t.Parallel()
+	dbg := startBig(t)
+	first := getGraph(t, dbg, nil, nil).variable(t, 0, "first").Rows[0].To.Box
+	g := getGraph(t, dbg, []string{first}, nil)
+	third := ""
+	for _, o := range g.Objects {
+		if o.Title == "twin" && o.row(t, "value").Text == "3" {
+			third = o.Key
+		}
+	}
+	g = getGraphWith(t, dbg, graphOptions{Focus: third})
+	start := g.Objects[0]
+	if start.Key != third || g.count("twin") != 9 {
+		t.Errorf("%d nodes, first %+v", g.count("twin"), start)
+	}
+	// The earlier nodes aren't drawn, but can be started from.
+	prev := start.row(t, "prev")
+	if prev.Behind != 3 || prev.Start == "" {
+		t.Fatalf("prev: %+v", prev)
+	}
+	g = getGraphWith(t, dbg, graphOptions{Focus: prev.Start})
+	if !g.Focused || g.Objects[0].row(t, "value").Text != "2" {
+		t.Errorf("started at %+v", g.Objects[0])
+	}
+}
+
+func TestGraphBigTree(t *testing.T) {
+	t.Parallel()
+	dbg := startBig(t)
+	root := getGraph(t, dbg, nil, nil).variable(t, 0, "tree").Rows[0].To.Box
+	g := getGraph(t, dbg, []string{root}, nil)
+	if !g.Truncated || len(g.Objects) != defaultObjects {
 		t.Errorf("%d objects, truncated: %v", len(g.Objects), g.Truncated)
+	}
+	drawn, hidden, cut := g.count("tree"), 0, ""
+	for _, o := range g.Objects {
+		for _, r := range o.Rows {
+			if o.Title == "tree" {
+				hidden += r.Behind
+			}
+		}
+		if o.Cut {
+			cut = o.Key
+		}
+	}
+	if drawn+hidden != 1023 {
+		t.Errorf("%d drawn and %d hidden tree nodes, want 1023 together", drawn, hidden)
+	}
+
+	// Starting from a node at the edge leaves the rest away.
+	g = getGraphWith(t, dbg, graphOptions{Opened: []string{root}, Focus: cut})
+	if !g.Focused || g.Objects[0].Key != cut || g.Objects[0].Cut || g.count("tree") != len(g.Objects) {
+		t.Errorf("focused: %v, %d objects, first %+v", g.Focused, len(g.Objects), g.Objects[0])
+	}
+	if g := getGraphWith(t, dbg, graphOptions{Focus: "1234"}); g.Focused || len(g.Objects) == 0 {
+		t.Errorf("an unknown start gave %d objects", len(g.Objects))
+	}
+	if g := getGraphWith(t, dbg, graphOptions{Opened: []string{root}, Limit: 100}); len(g.Objects) != 100 {
+		t.Errorf("%d objects with a limit of 100", len(g.Objects))
+	}
+}
+
+func TestGraphBigArrays(t *testing.T) {
+	t.Parallel()
+	dbg := startBig(t)
+	g := getGraph(t, dbg, nil, nil)
+	numbers := g.object(t, g.variable(t, 0, "numbers").Rows[0]).Rows[0]
+	if at := fmt.Sprint(numbers.At[18:]); at != "[18 19 6999 7000 7001 9998 9999 10000 10001]" && at != "[18 19 6999 7000 7001 9996 9997 9998 9999]" {
+		t.Errorf("numbers at %s", at)
+	}
+	if numbers.Cells[20] != "6999" {
+		t.Errorf("numbers: %v", numbers.Cells)
+	}
+	names := ""
+	for _, r := range g.object(t, g.variable(t, 0, "buckets").Rows[0]).Rows[1:] {
+		names += r.Name + " "
+	}
+	if names != "[0] [1 … 499] [500] [501 … 999] " && names != "[0] [1 … 499] [500] [501 … 1000] " {
+		t.Errorf("buckets: %s", names)
 	}
 }
