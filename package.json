@@ -1,0 +1,7 @@
+{
+  "name": "agd-web",
+  "private": true,
+  "dependencies": {
+    "monaco-editor": "0.58.0"
+  }
+}
