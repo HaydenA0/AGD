@@ -3,13 +3,6 @@
 Ideas for debugging C programs, in the order I would build them. On hold for
 now.
 
-## Small
-
-- [ ] **Program arguments:** a field next to the program path. Programs can't get
-      any arguments yet.
-- [ ] **Remember breakpoints and the program path** when agd restarts. They are in
-      `sessionStorage`, and the port changes on every start, so they get lost.
-
 ## Memory errors
 
 - [ ] **Guard bytes in Track memory:** add a few bytes after each block, and check

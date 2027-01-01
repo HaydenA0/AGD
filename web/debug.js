@@ -1,7 +1,10 @@
 "use strict";
 
 // Called by app.js once the editor exists.
-function startDebugUI(editor) {
+async function startDebugUI(editor) {
+  // What agd remembers about the folder, also when it is started again
+  const remembered = await request("/api/project").catch((err) => ({ breakpoints: {}, error: err.message }));
+  const choices = { arguments: {}, ...remembered.choices };
   const programInput = document.getElementById("program");
   const runButton = document.getElementById("run");
   const nextButton = document.getElementById("next");
@@ -18,10 +21,21 @@ function startDebugUI(editor) {
     document.getElementById("variables"), document.getElementById("variables-title"));
   const outputPanel = document.getElementById("output");
 
-  // Breakpoints as { path: [line, ...] }. sessionStorage keeps them, and the
-  // program, when the page is reloaded.
-  const breakpoints = JSON.parse(sessionStorage.getItem("breakpoints") ?? "{}");
-  programInput.value = sessionStorage.getItem("program") ?? "";
+  const breakpoints = remembered.breakpoints; // { path: [line, ...] }
+  programInput.value = choices.program ?? "";
+  let saving = Promise.resolve();
+  function save() {
+    const body = JSON.stringify({ breakpoints, choices });
+    // One after the other, so that the last one wins.
+    saving = saving.then(async () => {
+      const response = await fetch("/api/project", { method: "PUT", body, keepalive: true });
+      if (!response.ok) throw new Error(await response.text());
+    }).catch((err) => { statusText.textContent = statusText.title = `Could not save the breakpoints: ${err.message}`; });
+  }
+  programInput.onchange = () => {
+    choices.program = programInput.value.trim();
+    save();
+  };
   const lookup = createLookup(editor);
   const graph = createGraph(document.getElementById("graph-view"));
   const memory = createMemoryMap(document.getElementById("memory-view"), (key, label) => {
@@ -29,11 +43,14 @@ function startDebugUI(editor) {
     showView("graph-view");
   });
   const trackBox = document.getElementById("track");
-  trackBox.checked = sessionStorage.getItem("trackMemory") === "true";
-  trackBox.onchange = () => sessionStorage.setItem("trackMemory", trackBox.checked);
+  trackBox.checked = choices.trackMemory === true;
+  trackBox.onchange = () => {
+    choices.trackMemory = trackBox.checked;
+    save();
+  };
   // "auto", or what the user chose instead of the detected language
   const languageSelect = document.getElementById("language");
-  languageSelect.value = sessionStorage.getItem("language") ?? "auto";
+  languageSelect.value = choices.language ?? "auto";
   let state = { status: "idle" };
   let stop = 0; // the stop whose variables are on screen, 0 if none
   let depth = 0; // the call whose variables are on screen
@@ -84,7 +101,7 @@ function startDebugUI(editor) {
     }
     const lines = breakpoints[path] ?? [];
     breakpoints[path] = lines.includes(line) ? lines.filter((l) => l !== line) : [...lines, line];
-    sessionStorage.setItem("breakpoints", JSON.stringify(breakpoints));
+    save();
     draw();
   });
   editor.onDidChangeModel(() => {
@@ -153,6 +170,16 @@ function startDebugUI(editor) {
   let targets = [];
   let targetsAsked = false;
   const targetKey = (t) => `${t.package} ${t.kind} ${t.name}`;
+  // Each program has its own arguments.
+  const argumentsInput = document.getElementById("arguments");
+  const argumentsKey = () => {
+    const target = selectedTarget();
+    return target ? targetKey(target) : "";
+  };
+  argumentsInput.onchange = () => {
+    choices.arguments[argumentsKey()] = argumentsInput.value;
+    save();
+  };
 
   function selectedTarget() {
     return language() === "rust" ? targets[targetSelect.selectedIndex] : undefined;
@@ -166,18 +193,27 @@ function startDebugUI(editor) {
       targets = [];
       if (state.status === "idle" && !state.message) statusText.textContent = statusText.title = `No cargo project: ${err.message}`;
     }
-    const chosen = sessionStorage.getItem("target");
+    const chosen = choices.target;
     targetSelect.replaceChildren(...targets.map((t) => new Option(t.label, targetKey(t))));
     targetSelect.selectedIndex = Math.max(0, targets.findIndex((t) => targetKey(t) === chosen));
     showTargets();
   }
-  targetSelect.onchange = () => sessionStorage.setItem("target", targetSelect.value);
+  targetSelect.onchange = () => {
+    choices.target = targetSelect.value;
+    save();
+    showTargets();
+  };
 
   function showTargets() {
     const use = language() === "rust" && targets.length > 0;
     targetSelect.hidden = !use;
     programInput.hidden = use;
     targetSelect.disabled = state.status !== "idle";
+    argumentsInput.disabled = state.status !== "idle";
+    if (argumentsInput.dataset.key !== argumentsKey()) {
+      argumentsInput.dataset.key = argumentsKey();
+      argumentsInput.value = choices.arguments[argumentsKey()] ?? "";
+    }
   }
   // The project can have changed while another window was in use.
   window.addEventListener("focus", () => {
@@ -198,7 +234,8 @@ function startDebugUI(editor) {
     showTargets();
   }
   languageSelect.onchange = () => {
-    sessionStorage.setItem("language", languageSelect.value);
+    choices.language = languageSelect.value;
+    save();
     showLanguage();
   };
 
@@ -290,12 +327,11 @@ function startDebugUI(editor) {
   document.getElementById("toolbar").onsubmit = async (event) => {
     event.preventDefault();
     const program = programInput.value.trim();
-    sessionStorage.setItem("program", program);
     runButton.disabled = true;
     try {
       const response = await fetch("/api/debug/start", {
         method: "POST",
-        body: JSON.stringify({ target: selectedTarget(), program, breakpoints, trackMemory: trackBox.checked && language() !== "rust" }),
+        body: JSON.stringify({ target: selectedTarget(), program, arguments: argumentsInput.value, breakpoints, trackMemory: trackBox.checked && language() !== "rust" }),
       });
       if (!response.ok) throw new Error(await response.text());
     } catch (err) {
@@ -331,6 +367,8 @@ function startDebugUI(editor) {
   continueButton.onclick = () => resume("continue", skipTarget);
   stopButton.onclick = () => fetch("/api/debug/stop", { method: "POST" });
 
+  draw();
+  if (remembered.error) statusText.textContent = statusText.title = `Could not load the breakpoints: ${remembered.error}`;
   const events = new EventSource("/api/debug/events");
   events.onmessage = (event) => showState(JSON.parse(event.data));
   events.onerror = () => { statusText.textContent = "Lost the connection to agd"; };

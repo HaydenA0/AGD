@@ -14,7 +14,8 @@
   <main>
     <form id="toolbar">
       <input id="program" aria-label="Program to debug" placeholder="Program to debug, e.g. target/debug/app" spellcheck="false" autocomplete="off">
-      <select id="target" aria-label="Program to build and debug" title="Run builds this with cargo first" hidden></select>
+      <select id="target" aria-label="Program to build and debug" title="Run builds this with cargo first, then debugs it" hidden></select>
+      <input id="arguments" aria-label="Arguments for the program" placeholder="Arguments" title="Arguments for the program. Use quotes around ones with spaces." spellcheck="false" autocomplete="off">
       <button id="run">Run</button>
       <button id="next" type="button" disabled title="Run this line and stop at the next one">Next line</button>
       <button id="step-in" type="button" disabled title="Go inside the function called on this line">Step inside</button>

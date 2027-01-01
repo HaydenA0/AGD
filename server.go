@@ -65,14 +65,19 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 			Program     string           `json:"program"`
 			Breakpoints map[string][]int `json:"breakpoints"`
 			TrackMemory bool             `json:"trackMemory"`
+			Arguments   string           `json:"arguments"`
 			Target      *target          `json:"target"` // to build and run instead of Program
 		}
 		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		var arguments []string
+		if err == nil {
+			arguments, err = splitArguments(body.Arguments)
+		}
 		if err == nil {
 			if body.Target != nil {
-				err = dbg.buildAndStart(*body.Target, body.Breakpoints)
+				err = dbg.buildAndStart(*body.Target, body.Breakpoints, arguments...)
 			} else {
-				err = dbg.start(body.Program, body.Breakpoints, body.TrackMemory)
+				err = dbg.start(body.Program, body.Breakpoints, body.TrackMemory, arguments...)
 			}
 		}
 		if err != nil {
@@ -186,6 +191,29 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(targets)
+	})
+	type remembered struct {
+		Breakpoints map[string][]int `json:"breakpoints"`
+		Choices     json.RawMessage  `json:"choices,omitempty"`
+	}
+	mux.HandleFunc("GET /api/project", func(w http.ResponseWriter, r *http.Request) {
+		breakpoints, choices, err := dbg.loadProject(root)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(remembered{breakpoints, choices})
+	})
+	mux.HandleFunc("PUT /api/project", func(w http.ResponseWriter, r *http.Request) {
+		var body remembered
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		if err == nil {
+			err = dbg.saveProject(root, body.Breakpoints, body.Choices)
+		}
+		if err != nil {
+			fail(w, err)
+		}
 	})
 	mux.HandleFunc("GET /api/debug/map", func(w http.ResponseWriter, r *http.Request) {
 		memoryMap, err := dbg.memoryMap()

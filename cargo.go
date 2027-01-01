@@ -167,7 +167,7 @@ func cargoBuild(ctx context.Context, folder string, t target, print func(string)
 
 // buildAndStart builds the target and then starts it like start. It returns
 // once the build runs; how that goes is part of the state.
-func (d *debugger) buildAndStart(t target, breakpoints map[string][]int) error {
+func (d *debugger) buildAndStart(t target, breakpoints map[string][]int, arguments ...string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &building{cancel: cancel, done: make(chan struct{})}
 	d.mu.Lock()
@@ -187,7 +187,8 @@ func (d *debugger) buildAndStart(t target, breakpoints map[string][]int) error {
 		program, err := cargoBuild(ctx, d.folder, t, d.print)
 		message := "Build failed"
 		if err == nil && ctx.Err() == nil {
-			err = d.startProgram(program, breakpoints, false, languageRust)
+			how := launchOptions{language: languageRust, arguments: arguments, folder: d.folder}
+			err = d.startProgram(program, breakpoints, false, how)
 			if err != nil {
 				message = err.Error()
 			}

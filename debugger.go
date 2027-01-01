@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,6 +100,7 @@ type session struct {
 	graphLoaded bool // graph.py is loaded into LLDB, guarded by graphMu
 
 	program string
+	how     launchOptions
 
 	typesMu   sync.Mutex
 	rustTypes *rustTypes // nil if it isn't a Rust program
@@ -190,19 +192,26 @@ func (d *debugger) print(text string) {
 // start launches program with breakpoints given as path -> line numbers.
 // Relative paths are relative to the folder. trackMemory records the program's
 // allocations.
-func (d *debugger) start(program string, breakpoints map[string][]int, trackMemory bool) error {
+func (d *debugger) start(program string, breakpoints map[string][]int, trackMemory bool, arguments ...string) error {
 	d.mu.Lock()
 	busy := d.build != nil
 	d.mu.Unlock()
 	if busy {
 		return errBusy
 	}
-	return d.startProgram(program, breakpoints, trackMemory, "")
+	return d.startProgram(program, breakpoints, trackMemory, launchOptions{arguments: arguments, folder: d.folder})
 }
 
-// startProgram is start without the check for a build. An empty language is
-// looked up in the debug info.
-func (d *debugger) startProgram(program string, breakpoints map[string][]int, trackMemory bool, language string) error {
+// launchOptions is how to run a program.
+type launchOptions struct {
+	language    string // looked up in the debug info if it is empty
+	arguments   []string
+	folder      string            // to run in
+	environment map[string]string // added to agd's own
+}
+
+// startProgram is start without the check for a build.
+func (d *debugger) startProgram(program string, breakpoints map[string][]int, trackMemory bool, how launchOptions) error {
 	if program == "" {
 		return errors.New("enter the path of a compiled program first")
 	}
@@ -213,6 +222,7 @@ func (d *debugger) startProgram(program string, breakpoints map[string][]int, tr
 		return err
 	}
 
+	language := how.language
 	if language == "" {
 		language = programLanguage(program)
 	}
@@ -227,6 +237,7 @@ func (d *debugger) startProgram(program string, breakpoints map[string][]int, tr
 
 	s := &session{
 		program:     program,
+		how:         how,
 		rust:        language == languageRust,
 		tracker:     tracker,
 		breakpoints: breakpoints,
@@ -374,13 +385,15 @@ func (d *debugger) launch(s *session, program string) error {
 		return err
 	}
 	environment := map[string]string{}
+	maps.Copy(environment, s.how.environment)
 	if s.tracker != "" {
 		environment["LD_PRELOAD"] = strings.TrimSuffix(s.tracker+":"+os.Getenv("LD_PRELOAD"), ":")
 	}
 	arguments := map[string]any{
 		"env":      environment,
 		"program":  program,
-		"cwd":      d.folder,
+		"args":     append([]string{}, s.how.arguments...),
+		"cwd":      s.how.folder,
 		"terminal": "console", // the program's output arrives as output events
 		// Loads the formatters for Rust types. C needs none.
 		"sourceLanguages": []string{"rust"},
