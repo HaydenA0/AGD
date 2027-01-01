@@ -17,6 +17,7 @@ import (
 const (
 	maxOutput   = 64 << 10
 	maxElements = 1000
+	maxCalls    = 1000 // reading 100,000 calls of a runaway recursion takes seconds
 )
 
 var (
@@ -28,15 +29,26 @@ var (
 type debugState struct {
 	Status  string `json:"status"` // idle, running or stopped
 	Message string `json:"message"`
-	Path    string `json:"path"` // stopped location, empty if it is outside the folder
-	Line    int    `json:"line"`
-	Stop    int    `json:"stop"` // counts the stops, to tell them apart
-	// Function and Depth, its position counted from the outermost call,
-	// identify the function call on screen.
+	Output  string `json:"output"`
+
+	// Set while stopped. Path, Line, Function, Depth and Scopes belong to the
+	// call on screen, which is one of Calls.
+	Stop     int     `json:"stop"` // counts the stops, to tell them apart
+	Calls    []call  `json:"calls"`
+	Path     string  `json:"path"` // empty if it is outside the folder
+	Line     int     `json:"line"`
 	Function string  `json:"function"`
 	Depth    int     `json:"depth"`
 	Scopes   []scope `json:"scopes"`
-	Output   string  `json:"output"`
+}
+
+// call is an entry of the call stack.
+type call struct {
+	Function string `json:"function"`
+	Path     string `json:"path"` // empty if it is outside the folder
+	Line     int    `json:"line"`
+	Depth    int    `json:"depth"` // counted from the outermost call
+	frame    int    // the adapter's id
 }
 
 type scope struct {
@@ -430,7 +442,7 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 			Source   struct{ Path string }
 		}
 	}
-	err := s.adapter.request("stackTrace", map[string]any{"threadId": event.ThreadID}, &trace)
+	err := s.adapter.request("stackTrace", map[string]any{"threadId": event.ThreadID, "levels": maxCalls}, &trace)
 	if err != nil {
 		return err
 	}
@@ -469,22 +481,24 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 		}
 	}
 
-	// After a crash or a panic the top frames are often library code, so show
-	// the innermost frame that belongs to the folder.
-	frame, path, depth := trace.StackFrames[0], "", 0
+	calls := []call{}
 	for i, f := range trace.StackFrames {
-		rel, err := filepath.Rel(d.folder, f.Source.Path)
-		if f.Source.Path != "" && err == nil && filepath.IsLocal(rel) {
-			frame, path, depth = f, rel, i
-			break
+		path, err := filepath.Rel(d.folder, f.Source.Path)
+		if f.Source.Path == "" || err != nil || !filepath.IsLocal(path) {
+			path = ""
 		}
+		calls = append(calls, call{f.Name, path, f.Line, len(trace.StackFrames) - i, f.ID})
 	}
+	// After a crash or a panic the innermost calls are often library code, so
+	// show the innermost one that belongs to the folder.
+	depth := max(0, slices.IndexFunc(calls, func(c call) bool { return c.Path != "" }))
+	shown := calls[depth]
 
 	// Steps only stop in the folder's own code.
 	if event.Reason == "step" {
 		next := ""
 		switch {
-		case path == "": // main has returned
+		case shown.Path == "": // main has returned
 			next = "continue"
 		case depth > 0: // inside a library function
 			next = "stepOut"
@@ -499,8 +513,8 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 		}
 	}
 
-	var result struct{ Scopes []scope }
-	if err := s.adapter.request("scopes", map[string]any{"frameId": frame.ID}, &result); err != nil {
+	scopes, err := s.scopes(shown.frame)
+	if err != nil {
 		return err
 	}
 
@@ -509,13 +523,50 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 		message = "Stopped: " + strings.TrimSpace(event.Description)
 	}
 	d.update(func(st *debugState) {
-		s.frame, s.thread = frame.ID, event.ThreadID
+		s.thread = event.ThreadID
 		st.Stop++
 		st.Status, st.Message = "stopped", message
-		st.Path, st.Line, st.Scopes = path, frame.Line, result.Scopes
-		st.Function, st.Depth = frame.Name, len(trace.StackFrames)-depth
+		st.Calls = calls
+		st.show(s, shown, scopes)
 	})
 	return nil
+}
+
+func (s *session) scopes(frame int) ([]scope, error) {
+	var result struct{ Scopes []scope }
+	err := s.adapter.request("scopes", map[string]any{"frameId": frame}, &result)
+	return result.Scopes, err
+}
+
+// show puts a call on screen. The caller holds debugger.mu.
+func (st *debugState) show(s *session, c call, scopes []scope) {
+	s.frame = c.frame
+	st.Path, st.Line, st.Function, st.Depth, st.Scopes = c.Path, c.Line, c.Function, c.Depth, scopes
+}
+
+// selectCall puts another call of the current stop on screen.
+func (d *debugger) selectCall(depth int) error {
+	s, _, err := d.stoppedSession()
+	if err != nil {
+		return err
+	}
+	before := d.snapshot()
+	i := slices.IndexFunc(before.Calls, func(c call) bool { return c.Depth == depth })
+	if i < 0 {
+		return errors.New("there is no such call")
+	}
+	scopes, err := s.scopes(before.Calls[i].frame)
+	if err != nil {
+		return err
+	}
+	err = errNotStopped
+	d.update(func(st *debugState) {
+		if d.session == s && st.Status == "stopped" && st.Stop == before.Stop {
+			st.show(s, before.Calls[i], scopes)
+			err = nil
+		}
+	})
+	return err
 }
 
 // stoppedSession returns the session and the frame on screen.

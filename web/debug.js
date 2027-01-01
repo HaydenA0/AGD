@@ -10,6 +10,7 @@ function startDebugUI(editor) {
   const continueButton = document.getElementById("continue");
   const stopButton = document.getElementById("stop");
   const resumeButtons = [nextButton, stepInButton, stepOutButton, continueButton];
+  const callsPanel = document.getElementById("calls");
   const statusText = document.getElementById("status");
   const variables = createVariablesTable(
     document.getElementById("variables"), document.getElementById("variables-title"));
@@ -22,6 +23,7 @@ function startDebugUI(editor) {
   const lookup = createLookup(editor);
   let state = { status: "idle" };
   let stop = 0; // the stop whose variables are on screen, 0 if none
+  let depth = 0; // the call whose variables are on screen
   let skipTarget = null; // { path, line }, the yellow mark
 
   const decorations = editor.createDecorationsCollection();
@@ -77,6 +79,35 @@ function startDebugUI(editor) {
     revealStop();
   });
 
+  async function post(name, body) {
+    try {
+      const response = await fetch(`/api/debug/${name}`, { method: "POST", body: JSON.stringify(body) });
+      if (!response.ok) throw new Error(await response.text());
+      return true;
+    } catch (err) {
+      statusText.textContent = statusText.title = err.message;
+      return false;
+    }
+  }
+
+  function showCalls() {
+    const calls = stop ? state.calls : [];
+    // The calls around the folder's outermost one only start the program.
+    const last = calls.findLastIndex((c) => c.path);
+    callsPanel.replaceChildren(...calls.slice(0, last + 1 || calls.length).map((c) => {
+      const button = document.createElement("button");
+      const place = document.createElement("span");
+      place.className = "place";
+      place.textContent = c.path ? `${c.path}:${c.line}` : "library";
+      button.append(c.function, place);
+      button.title = c.function;
+      button.disabled = !c.path;
+      button.classList.toggle("selected", c.depth === state.depth);
+      button.onclick = () => post("call", { depth: c.depth });
+      return button;
+    }));
+  }
+
   function showState(next) {
     state = next;
     runButton.disabled = state.status !== "idle";
@@ -95,12 +126,14 @@ function startDebugUI(editor) {
     }
     // Output can also arrive while stopped, without a new stop.
     const nextStop = state.status === "stopped" ? state.stop : 0;
-    if (nextStop === stop) {
+    if (nextStop === stop && (!stop || state.depth === depth)) {
       draw();
       return;
     }
+    if (nextStop !== stop) skipTarget = null;
     stop = nextStop;
-    skipTarget = null;
+    depth = state.depth;
+    showCalls();
     if (stop) variables.show(state);
     else variables.clear();
     lookup.setActive(stop !== 0);

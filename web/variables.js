@@ -35,7 +35,9 @@ function createVariablesTable(panel, title) {
 
   let state = null; // the stop on screen, null if there is none
   let frame = ""; // the function call on screen
-  let seen = new Map(); // call -> { depth, values, open } when last on screen
+  // call -> { depth, stop, values, open, before } when last on screen. before is
+  // the same from an earlier stop, which the marks compare with.
+  let seen = new Map();
   let marks = new Map(); // key -> { old } or { added } for this stop
   let pending = null; // the stop that show() is still loading
   let loading = 0; // increases with every load, so an outdated one is dropped
@@ -98,8 +100,13 @@ function createVariablesTable(panel, title) {
 
   function remember(rows) {
     const variables = rows.filter((r) => r.kind === "variable" || r.kind === "pointer");
+    const last = seen.get(frame);
+    const before = last?.stop === state.stop ? last.before : last;
+    if (before) before.before = undefined; // older ones aren't needed
     seen.set(frame, {
       depth: state.depth,
+      stop: state.stop,
+      before,
       values: new Map(variables.map((r) => [r.key, r.value])),
       open: new Set(variables.map((r) => r.parent)),
     });
@@ -130,11 +137,12 @@ function createVariablesTable(panel, title) {
     const sameFrame = nextFrame === frame;
     frame = nextFrame;
     // Calls that have returned are over. A later call is not their sequel.
-    for (const [key, call] of seen) {
-      if (call.depth > state.depth || (call.depth === state.depth && key !== frame)) seen.delete(key);
+    const active = new Set(state.calls.map((c) => `${c.depth} ${c.function}`));
+    for (const key of seen.keys()) {
+      if (!active.has(key)) seen.delete(key);
     }
-    marks = findChanges(rows, seen.get(frame));
     remember(rows);
+    marks = findChanges(rows, seen.get(frame).before);
 
     title.textContent = `Variables in ${state.function}`;
     if (!table.isConnected) panel.replaceChildren(table);

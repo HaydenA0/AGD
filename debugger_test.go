@@ -103,7 +103,7 @@ func waitFor(t *testing.T, dbg *debugger, status string) debugState {
 	t.Helper()
 	changed, cancel := dbg.watch()
 	defer cancel()
-	timeout := time.After(20 * time.Second)
+	timeout := time.After(10 * time.Second)
 	for {
 		state := dbg.snapshot()
 		if state.Status == status {
@@ -410,6 +410,34 @@ fn main() {
 	}
 }
 
+func TestCallStack(t *testing.T) {
+	t.Parallel()
+	dbg := build(t, "main.c", stepSource, "gcc", "-g", "-O0")
+	if err := dbg.start("prog", map[string][]int{"main.c": {4}}); err != nil {
+		t.Fatal(err)
+	}
+	state := waitFor(t, dbg, "stopped")
+	if len(state.Calls) < 2 || state.Calls[0].Function != "twice" || state.Calls[1].Function != "main" {
+		t.Fatalf("calls: %+v", state.Calls)
+	}
+	if err := dbg.selectCall(state.Calls[1].Depth); err != nil {
+		t.Fatal(err)
+	}
+	outer := dbg.snapshot()
+	if outer.Function != "main" || outer.Line != 9 || outer.Stop != state.Stop {
+		t.Errorf("selected %s:%d", outer.Function, outer.Line)
+	}
+	find(t, dbg, outer.Scopes[0].Ref, "total")
+	if _, err := dbg.lookup("total"); err != nil {
+		t.Error(err)
+	}
+	if err := dbg.selectCall(999); err == nil {
+		t.Error("selected a call that doesn't exist")
+	}
+	// Stepping goes on from the innermost call, whichever one is on screen.
+	resumeTo(t, dbg, 5, "next", "", 0)
+}
+
 func TestStepOut(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", stepSource, "gcc", "-g", "-O0")
@@ -429,6 +457,20 @@ func TestStepOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, dbg, "idle")
+}
+
+func TestRunawayRecursion(t *testing.T) {
+	t.Parallel()
+	dbg := build(t, "main.c", `int down(int n) { int r = down(n + 1); return r + n; }
+int main(void) { return down(0); }
+`, "gcc", "-g", "-O0", "-w")
+	if err := dbg.start("prog", nil); err != nil {
+		t.Fatal(err)
+	}
+	state := waitFor(t, dbg, "stopped")
+	if state.Function != "down" || len(state.Calls) != maxCalls {
+		t.Errorf("stopped in %s with %d calls", state.Function, len(state.Calls))
+	}
 }
 
 func TestRunToExit(t *testing.T) {
