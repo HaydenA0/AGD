@@ -438,8 +438,11 @@ fn main() {
 	check := func(path string, want map[int]uint64) {
 		t.Helper()
 		got := map[int]uint64{}
-		for _, f := range dbg.profileOf(root, path).Functions {
-			got[f.Line] = f.Calls
+		// A fast function can have no samples, and then it is only in here.
+		for _, f := range dbg.profileOf(root, path).Details {
+			if f.IsFunction {
+				got[f.Line] = f.Calls
+			}
 		}
 		for line, calls := range want {
 			if got[line] != calls {
