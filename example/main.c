@@ -78,7 +78,8 @@ struct tree *tree_insert(struct tree *root, int key) {
 }
 
 void tree_free(struct tree *root) {
-  if (root == NULL) return;
+  if (root == NULL)
+    return;
   tree_free(root->left);
   tree_free(root->right);
   free(root);
@@ -148,7 +149,7 @@ int main(void) {
   box.corner.x += 10;
 
   struct node *list = NULL;
-  for (int i = 1; i <= 4; i++) {
+  for (long long unsigned int i = 1; i <= 50000; i++) {
     list = list_push(list, i * 10);
   }
   list = list_reverse(list);
