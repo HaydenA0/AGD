@@ -400,6 +400,11 @@ aside > .hot[hidden] { display: none; }
 #threads-hint { flex: 1 1 0; text-align: right; overflow: hidden; margin-left: auto; text-overflow: ellipsis; }
 #threads-clear { flex: none; margin-left: auto; }
 #threads-clear[hidden], #threads-hint[hidden] { display: none; }
+#threads-gains { display: flex; flex: none; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 0 12px 4px; }
+#threads-gains button { padding: 1px 8px; border: 1px solid #3c3c3c; background: none; color: inherit; font: inherit; cursor: pointer; }
+#threads-gains button:hover { background: #2a2d2e; }
+#threads-gains button[aria-pressed="true"] { background: #37373d; color: #ffffff; }
+#threads-gains .lost { margin-left: 8px; color: #9d9d9d; }
 #threads-scroll { display: flex; min-height: 0; overflow: hidden auto; }
 #threads-names { flex: none; width: 170px; padding-top: 18px; }
 #threads-names button { display: flex; gap: 6px; align-items: center; width: 100%; height: 20px; padding: 0 8px 0 12px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }

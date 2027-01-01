@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -477,6 +478,7 @@ type threadPicture struct {
 	Hidden  int           `json:"hidden"` // threads with less work than those
 	Cores   []drawnCore   `json:"cores"`
 	Busy    []float64     `json:"busy"` // how many threads ran
+	Gains   gains         `json:"gains"`
 }
 
 type drawnThread struct {
@@ -532,7 +534,7 @@ func (t *threadRecord) picture() threadPicture {
 		return result
 	}
 
-	p := threadPicture{Ms: ms(t.length), Threads: []drawnThread{}, Cores: []drawnCore{}, Busy: make([]float64, timeBuckets)}
+	p := threadPicture{Ms: ms(t.length), Gains: t.gains(runtime.NumCPU()), Threads: []drawnThread{}, Cores: []drawnCore{}, Busy: make([]float64, timeBuckets)}
 	order := make([]int, len(t.threads))
 	for i := range order {
 		order[i] = i

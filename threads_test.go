@@ -94,6 +94,18 @@ func TestThreads(t *testing.T) {
 	}
 	near("time on all cores", onCores, 800)
 
+	if g := p.Gains; len(g.Lost) == 0 || g.Busy < 1.5 || g.Busy > 2.5 {
+		t.Errorf("wrong gains: %+v", g)
+	} else {
+		sum := g.BestMs
+		for _, l := range g.Lost {
+			sum += l.Ms
+		}
+		if sum > p.Ms*1.001 || sum < p.Ms*0.85 { // without the small ones
+			t.Errorf("the gains are %.0f of %.0f ms", sum, p.Ms)
+		}
+	}
+
 	function := func(name string, s selection) *timing {
 		for _, f := range dbg.profileOf(root, "src/main.rs", s).Functions {
 			if f.Name == name {

@@ -12,6 +12,7 @@ function createThreads(jump, { isShown, onShow, onSelect }) {
   const busyLabel = document.querySelector("#threads-busy span");
   const clear = document.getElementById("threads-clear");
   const hint = document.getElementById("threads-hint");
+  const gainsLine = document.getElementById("threads-gains");
   const key = document.getElementById("threads-key");
   const tip = document.getElementById("threads-tip");
   const shareStyles = document.head.appendChild(document.createElement("style"));
@@ -211,6 +212,46 @@ function createThreads(jump, { isShown, onShow, onSelect }) {
     hint.textContent = picture.hidden ? `${many(picture.hidden, "thread")} with less work not shown` : "Click a row to see its code. Drag to choose a stretch of time.";
   }
 
+  const REASONS = {
+    "waiting for locks": "Threads waited for a lock while cores were free.",
+    "only main ran": "Only the main thread ran, and the others had nothing to do yet or any more.",
+    "uneven work": "Threads were finished with their work while others still ran.",
+    "threads shared a core": "A thread waited for its turn on a core while another core was free.",
+    "threads were idle": "Threads slept or waited for something else than a lock, such as a message or another thread.",
+    "fewer threads than cores": "There were not enough threads to use all cores.",
+  };
+
+  // How much faster it could be, and what the time was lost to
+  function showGains() {
+    const { cores, busy, bestMs, lost } = picture.gains;
+    const text = document.createElement("span");
+    text.textContent = `${busy.toFixed(1)} of ${cores} cores busy on average. Evenly split: at best ${seconds(bestMs)} instead of ${seconds(picture.ms)}.`;
+    text.title = "The same work, with all cores always busy. That is the best case: cores slow each other down when all of them are busy, and not all work can be split.";
+    const parts = [text];
+    if (lost.length) {
+      const label = document.createElement("span");
+      label.className = "lost";
+      label.textContent = "Time lost to:";
+      parts.push(label);
+    }
+    for (const { reason, ms, fromMs, toMs } of lost) {
+      const button = document.createElement("button");
+      const here = range?.[0] === fromMs && range[1] === toMs;
+      button.type = "button";
+      button.textContent = `${reason} ${seconds(ms)}`;
+      button.title = `${REASONS[reason]} Without that, the program would be up to ${seconds(ms)} faster. Click to see the code of the longest stretch of it.`;
+      button.setAttribute("aria-pressed", here);
+      button.onclick = async () => {
+        choose(null, here ? null : [fromMs, toMs]);
+        if (here) return;
+        const { hottest } = await request(`/api/profile?${new URLSearchParams({ path: "", from: fromMs, to: toMs })}`).catch(() => ({}));
+        if (hottest?.path && range?.[0] === fromMs) jump(hottest);
+      };
+      parts.push(button);
+    }
+    gainsLine.replaceChildren(...parts);
+  }
+
   function describe() {
     const parts = [];
     const row = chosen === null ? null : list().find((r) => idOf(r) === chosen);
@@ -227,6 +268,7 @@ function createThreads(jump, { isShown, onShow, onSelect }) {
     hint.hidden = !clear.hidden;
     clear.textContent = `Only ${describe()} ✕`;
     showNames();
+    showGains();
     draw();
     if (!same) onSelect();
   }
