@@ -17,6 +17,7 @@ function startDebugUI(editor) {
   // program, when the page is reloaded.
   const breakpoints = JSON.parse(sessionStorage.getItem("breakpoints") ?? "{}");
   programInput.value = sessionStorage.getItem("program") ?? "";
+  const lookup = createLookup(editor);
   let state = { status: "idle" };
   let stop = 0; // the stop whose variables are on screen, 0 if none
   let skipTarget = null; // { path, line }, the yellow mark
@@ -102,6 +103,7 @@ function startDebugUI(editor) {
     skipTarget = null;
     if (stop) variables.show(state);
     else variables.clear();
+    lookup.setActive(stop !== 0);
     draw();
     if (state.path && state.path !== modelPath()) {
       location.hash = encodeURIComponent(state.path);
@@ -142,6 +144,7 @@ function startDebugUI(editor) {
   async function resume(action, target) {
     for (const button of [nextButton, stepInButton, continueButton]) button.disabled = true;
     variables.cancel();
+    lookup.cancel();
     try {
       const response = await fetch("/api/debug/resume", {
         method: "POST",
@@ -150,6 +153,7 @@ function startDebugUI(editor) {
       if (!response.ok) throw new Error(await response.text());
     } catch (err) {
       variables.resumeFailed();
+      lookup.setActive(true);
       for (const button of [nextButton, stepInButton, continueButton]) {
         button.disabled = state.status !== "stopped";
       }

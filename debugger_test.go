@@ -363,6 +363,53 @@ func TestSteppingRust(t *testing.T) {
 	resumeTo(t, dbg, 2, "stepIn", "", 0)
 }
 
+func TestLookup(t *testing.T) {
+	t.Parallel()
+	dbg := build(t, "main.c", pointerSource, "gcc", "-g", "-O0")
+	if err := dbg.start("prog", map[string][]int{"main.c": {8}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, dbg, "stopped")
+	for path, want := range map[string]string{
+		"a[3]": "6", "a[first.value + 1]": "4", "head->next->value": "2", "first.value": "1", "*a": "0",
+	} {
+		if v, err := dbg.lookup(path); err != nil || v.Value != want {
+			t.Errorf("%s is %q (%v), want %s", path, v.Value, err, want)
+		}
+	}
+	for _, path := range []string{
+		"", "missing", "main()", "free(a)", "first.value = 9", "first.value++", "a[first.value++]", "a[free(a)]", "/nat free(a)", "int i",
+	} {
+		if v, err := dbg.lookup(path); err == nil {
+			t.Errorf("%q was evaluated to %+v", path, v)
+		}
+	}
+	if v, _ := dbg.lookup("first.value"); v.Value != "1" {
+		t.Errorf("a lookup changed first.value to %s", v.Value)
+	}
+}
+
+func TestLookupRust(t *testing.T) {
+	t.Parallel()
+	dbg := build(t, "main.rs", `struct P { x: i32 }
+fn main() {
+    let p = P { x: 3 };
+    let r = &p;
+    let v = vec![10, 20];
+    println!("{} {:?}", r.x, v);
+}
+`, "rustc", "-g")
+	if err := dbg.start("prog", map[string][]int{"main.rs": {6}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, dbg, "stopped")
+	for path, want := range map[string]string{"p.x": "3", "r.x": "3", "v[1]": "20"} {
+		if v, err := dbg.lookup(path); err != nil || v.Value != want {
+			t.Errorf("%s is %q (%v), want %s", path, v.Value, err, want)
+		}
+	}
+}
+
 func TestRunToExit(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", cSource, "gcc", "-O0") // no debug info

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -234,6 +235,7 @@ func (d *debugger) run(s *session, program string) string {
 		case err := <-failed:
 			return "Could not run the program: " + err.Error()
 		case <-s.adapter.closed:
+			os.Stderr.Write(s.adapter.log.bytes())
 			return errAdapterClosed.Error()
 		case msg := <-s.events:
 			switch msg.Event {
@@ -547,6 +549,42 @@ func (d *debugger) variables(ref int) ([]variable, error) {
 		result.Variables[i].Expr = lengthSuffix.ReplaceAllString(v.Expr, "")
 	}
 	return result.Variables, nil
+}
+
+// variablePath matches a variable and what can be reached from it: a, a[i],
+// p.x, head->next, *head, &a. It leaves out calls and assignments, so looking
+// one up can't change the program.
+var variablePath = regexp.MustCompile(`^[*&]*[A-Za-z_]\w*(\.\w+|->\w+|\[[\w\s.+*-]+\])*$`)
+
+// lookup returns the value of a variable path in the function on screen.
+func (d *debugger) lookup(path string) (variable, error) {
+	if !variablePath.MatchString(path) {
+		return variable{}, fmt.Errorf("%q is not a variable", path)
+	}
+	s, frame, err := d.stoppedSession()
+	if err != nil {
+		return variable{}, err
+	}
+	evaluate := func(expr string) (variable, error) {
+		var result struct {
+			Result, Type       string
+			VariablesReference int
+		}
+		err := s.adapter.request("evaluate", map[string]any{
+			"expression": expr, "frameId": frame, "context": "watch",
+		}, &result)
+		return variable{path, result.Result, result.Type, result.VariablesReference, path}, err
+	}
+	v, err := evaluate(path)
+	if err != nil && strings.Contains(path, ".") && !strings.Contains(path, "[") {
+		// The adapter's own evaluator can't read r.x if r is a Rust reference,
+		// but LLDB's can. It isn't used for [], which can insert into a C++ map.
+		v, err = evaluate("/nat " + path)
+	}
+	if err != nil {
+		return variable{}, fmt.Errorf("no variable %s here", path)
+	}
+	return v, nil
 }
 
 // elements returns the first count values that the pointer expr points to.

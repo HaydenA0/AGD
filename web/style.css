@@ -130,7 +130,24 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 #variables .added .current { color: #6fd08c; font-weight: 600; }
 #variables .leaving { opacity: 0; transition: opacity 0.4s; }
 
-/* Decorations inside Monaco. */
+/* Widgets and decorations inside Monaco. */
+.lookup {
+  width: max-content;
+  max-width: 500px;
+  max-height: 160px;
+  overflow: auto;
+  padding: 4px 8px;
+  border: 1px solid #007acc;
+  background: #252526;
+  color: #cccccc;
+  font-family: monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  z-index: 40;
+}
+.lookup .name { color: #9cdcfe; }
+.lookup .type { color: #909090; }
+.lookup .name ~ .type { margin-left: 2ch; }
 .breakpoint { cursor: pointer; }
 .breakpoint::before {
   content: "";

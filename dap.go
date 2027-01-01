@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/textproto"
-	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -29,6 +29,7 @@ type dapMessage struct {
 // adapter is a running debug adapter that speaks DAP on stdin and stdout.
 type adapter struct {
 	cmd     *exec.Cmd
+	log     *tail // what it printed on stderr
 	stdin   io.WriteCloser
 	onEvent func(dapMessage)
 	closed  chan struct{} // closed once the adapter's stdout ends
@@ -38,11 +39,33 @@ type adapter struct {
 	pending map[int]chan dapMessage
 }
 
+// tail keeps the end of what is written to it. The adapter logs every failed
+// variable lookup, so its log is only worth showing if it crashes.
+type tail struct {
+	mu   sync.Mutex
+	data []byte
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.data = append(t.data, p...)
+	t.data = t.data[max(0, len(t.data)-4096):]
+	return len(p), nil
+}
+
+func (t *tail) bytes() []byte {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Clone(t.data)
+}
+
 // startAdapter runs the adapter. onEvent is called from the goroutine that
 // reads the adapter's output, so it must not wait for a response.
 func startAdapter(command string, onEvent func(dapMessage)) (*adapter, error) {
 	cmd := exec.Command(command)
-	cmd.Stderr = os.Stderr
+	log := &tail{}
+	cmd.Stderr = log
 	// A separate process group keeps Ctrl+C from reaching the adapter, so agd
 	// can shut it down in order.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -59,6 +82,7 @@ func startAdapter(command string, onEvent func(dapMessage)) (*adapter, error) {
 	}
 	a := &adapter{
 		cmd:     cmd,
+		log:     log,
 		stdin:   stdin,
 		onEvent: onEvent,
 		closed:  make(chan struct{}),

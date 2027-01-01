@@ -123,6 +123,15 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(elements)
 	})
+	mux.HandleFunc("GET /api/debug/lookup", func(w http.ResponseWriter, r *http.Request) {
+		v, err := dbg.lookup(r.URL.Query().Get("path"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(v)
+	})
 	mux.HandleFunc("GET /api/debug/events", func(w http.ResponseWriter, r *http.Request) {
 		streamState(w, r, dbg)
 	})

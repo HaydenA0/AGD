@@ -1,10 +1,33 @@
 "use strict";
 
+async function request(url, options) {
+  const response = await fetch(url, options);
+  if (!response.ok) throw new Error((await response.text()).trim());
+  return response.json();
+}
+
+// Pointers that the adapter shows as more than an address, such as strings
+// and Rust references to a Vec, already have useful children.
+function isPointer(v) {
+  return v.evaluateName && /\*$/.test(v.type) && !/^(const )?void \*$/.test(v.type) && /^0x/.test(v.value);
+}
+
+const numberPointer = /^(const )?(unsigned |signed )?(char|short|int|long|float|double|_Bool|bool|u?int\d+_t|size_t)( long| int)* \*$/;
+
+// The length of the array behind a pointer isn't known. Pointers to structs
+// usually point to one.
+function defaultCount(type) {
+  return numberPointer.test(type) ? 10 : 1;
+}
+
+function requestElements(expr, count) {
+  return request("/api/debug/elements", { method: "POST", body: JSON.stringify({ expr, count }) });
+}
+
 // The variables table. It stays in place between stops: show() updates the rows
 // and marks what changed since the same function call was last on screen.
 function createVariablesTable(panel, title) {
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-  const numberPointer = /^(const )?(unsigned |signed )?(char|short|int|long|float|double|_Bool|bool|u?int\d+_t|size_t)( long| int)* \*$/;
 
   // Keys are the names from the scope down, such as "Local/a/[0]".
   const expanded = new Set(["Local"]);
@@ -22,18 +45,6 @@ function createVariablesTable(panel, title) {
     <thead><tr><th>Name</th><th>Value</th><th>Type</th></tr></thead><tbody></tbody>`;
   const body = table.tBodies[0];
   const elements = new Map(); // key -> tr
-
-  async function request(url, options) {
-    const response = await fetch(url, options);
-    if (!response.ok) throw new Error((await response.text()).trim());
-    return response.json();
-  }
-
-  // Pointers that the adapter shows as more than an address, such as strings
-  // and Rust references to a Vec, already have useful children.
-  function isPointer(v) {
-    return v.evaluateName && /\*$/.test(v.type) && !/^(const )?void \*$/.test(v.type) && /^0x/.test(v.value);
-  }
 
   function toNode(v, parent) {
     const pointer = isPointer(v);
@@ -53,14 +64,9 @@ function createVariablesTable(panel, title) {
     try {
       let children;
       if (node.kind === "pointer") {
-        // The length of the array behind a pointer isn't known, so the user
-        // sets how many to read. Pointers to structs usually point to one.
-        const count = counts.get(node.key) ?? (numberPointer.test(node.type) ? 10 : 1);
+        const count = counts.get(node.key) ?? defaultCount(node.type);
         rows.push({ ...extra, key: `${node.key}#count`, kind: "count", name: "elements", value: String(count), pointer: node.key });
-        children = await request("/api/debug/elements", {
-          method: "POST",
-          body: JSON.stringify({ expr: node.expr, count }),
-        });
+        children = await requestElements(node.expr, count);
       } else {
         children = await request(`/api/debug/variables?ref=${node.ref}`);
       }
