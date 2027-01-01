@@ -22,7 +22,21 @@ int main(void) {
 const rustSource = `fn main() {
     let v = vec![10, 20];
     let s = String::from("hello");
-    println!("{:?} {}", v, s);
+    let p = v.as_ptr();
+    let r = &v;
+    println!("{:?} {} {:?}", r, s, p);
+}
+`
+
+const pointerSource = `#include <stdlib.h>
+struct node { int value; struct node *next; };
+int main(void) {
+    int *a = malloc(100 * sizeof(int));
+    for (int i = 0; i < 100; i++) a[i] = i * 2;
+    struct node second = {2, 0}, first = {1, &second};
+    struct node *head = &first;
+    free(a);
+    return head->value;
 }
 `
 
@@ -120,12 +134,12 @@ func TestBreakpointC(t *testing.T) {
 func TestBreakpointRust(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.rs", rustSource, "rustc", "-g")
-	if err := dbg.start("prog", map[string][]int{"main.rs": {4}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.rs": {6}}); err != nil {
 		t.Fatal(err)
 	}
 	state := waitFor(t, dbg, "stopped")
-	if state.Path != "main.rs" || state.Line != 4 {
-		t.Errorf("stopped at %s:%d, want main.rs:4", state.Path, state.Line)
+	if state.Path != "main.rs" || state.Line != 6 {
+		t.Errorf("stopped at %s:%d, want main.rs:6", state.Path, state.Line)
 	}
 	locals := state.Scopes[0].Ref
 	if v := find(t, dbg, locals, "s"); v.Value != `"hello"` {
@@ -133,6 +147,50 @@ func TestBreakpointRust(t *testing.T) {
 	}
 	if v := find(t, dbg, find(t, dbg, locals, "v").Ref, "[1]"); v.Value != "20" {
 		t.Errorf("v[1] is %+v", v)
+	}
+	if v := find(t, dbg, find(t, dbg, locals, "r").Ref, "[1]"); v.Value != "20" {
+		t.Errorf("r[1] is %+v", v)
+	}
+	p := find(t, dbg, locals, "p")
+	elements, err := dbg.elements(p.Expr, 2)
+	if err != nil || len(elements) != 2 || elements[1].Value != "20" {
+		t.Errorf("elements of p (%+v): %+v, %v", p, elements, err)
+	}
+}
+
+func TestPointers(t *testing.T) {
+	t.Parallel()
+	dbg := build(t, "main.c", pointerSource, "gcc", "-g", "-O0")
+	if err := dbg.start("prog", map[string][]int{"main.c": {8}}); err != nil {
+		t.Fatal(err)
+	}
+	locals := waitFor(t, dbg, "stopped").Scopes[0].Ref
+	a := find(t, dbg, locals, "a")
+	if !strings.HasPrefix(a.Value, "0x") {
+		t.Errorf("a is %q, want an address", a.Value)
+	}
+	elements, err := dbg.elements(a.Expr, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(elements) != 100 || elements[99].Name != "[99]" || elements[99].Value != "198" {
+		t.Errorf("elements of a: %+v", elements)
+	}
+
+	// Follow head->next through the expressions the adapter returns.
+	nodes, err := dbg.elements(find(t, dbg, locals, "head").Expr, 1)
+	if err != nil || len(nodes) != 1 {
+		t.Fatal(nodes, err)
+	}
+	nodes, err = dbg.elements(find(t, dbg, nodes[0].Ref, "next").Expr, 1)
+	if err != nil || len(nodes) != 1 {
+		t.Fatal(nodes, err)
+	}
+	if v := find(t, dbg, nodes[0].Ref, "value"); v.Value != "2" {
+		t.Errorf("head->next->value is %+v", v)
+	}
+	if _, err := dbg.elements(a.Expr, maxElements+1); err == nil {
+		t.Error("too large a count was accepted")
 	}
 }
 

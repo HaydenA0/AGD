@@ -69,8 +69,69 @@ function startDebugUI(editor) {
     return element;
   }
 
-  // A scope, struct, array, etc. Its children are loaded when it is expanded.
-  function group(name, value, type, ref) {
+  async function fetchVariables(url, options) {
+    const response = await fetch(url, options);
+    if (!response.ok) throw new Error(await response.text());
+    return response.json();
+  }
+
+  function showVariables(container, variables) {
+    container.replaceChildren(...variables.map((v) => {
+      if (isPointer(v)) {
+        return group(v.name, v.value, v.type, (children) => showPointer(children, v));
+      }
+      if (v.variablesReference) return scope(v.name, v.variablesReference, v.value, v.type);
+      const leaf = row("div", v.name, v.value, v.type);
+      leaf.className = "leaf";
+      return leaf;
+    }));
+  }
+
+  // Pointers that the adapter shows as more than an address, such as strings
+  // and Rust references to a Vec, already have useful children.
+  function isPointer(v) {
+    return v.evaluateName && /\*$/.test(v.type) && !/^(const )?void \*$/.test(v.type)
+      && /^0x/.test(v.value) && !/^0x0+$/.test(v.value);
+  }
+
+  // The length of the array behind a pointer isn't known, so the user sets how
+  // many elements to read. Pointers to structs usually point to just one.
+  async function showPointer(container, v) {
+    const label = document.createElement("label");
+    label.className = "count";
+    label.title = "The debugger doesn't know the length. Elements past the end of the array are garbage.";
+    const input = document.createElement("input");
+    input.type = "number";
+    input.min = 1;
+    input.max = 1000;
+    label.append("elements: ", input);
+    const list = document.createElement("div");
+    container.replaceChildren(label, list);
+
+    const load = async () => {
+      try {
+        showVariables(list, await fetchVariables("/api/debug/elements", {
+          method: "POST",
+          body: JSON.stringify({ expr: v.evaluateName, count: Number(input.value) }),
+        }));
+      } catch (err) {
+        list.textContent = err.message;
+      }
+    };
+    input.onchange = load;
+    const number = /^(const )?(unsigned |signed )?(char|short|int|long|float|double|_Bool|bool|u?int\d+_t|size_t)( long| int)* \*$/;
+    input.value = number.test(v.type) ? 10 : 1;
+    await load();
+  }
+
+  function scope(name, ref, value, type) {
+    return group(name, value, type, async (children) => {
+      showVariables(children, await fetchVariables(`/api/debug/variables?ref=${ref}`));
+    });
+  }
+
+  // A row that calls fill(children) the first time it is expanded.
+  function group(name, value, type, fill) {
     const details = document.createElement("details");
     const children = document.createElement("div");
     details.append(row("summary", name, value, type), children);
@@ -79,17 +140,7 @@ function startDebugUI(editor) {
       if (!details.open || loaded) return;
       loaded = true;
       try {
-        const response = await fetch(`/api/debug/variables?ref=${ref}`);
-        if (!response.ok) throw new Error(await response.text());
-        for (const v of await response.json()) {
-          if (v.variablesReference) {
-            children.append(group(v.name, v.value, v.type, v.variablesReference));
-          } else {
-            const leaf = row("div", v.name, v.value, v.type);
-            leaf.className = "leaf";
-            children.append(leaf);
-          }
-        }
+        await fill(children);
       } catch (err) {
         loaded = false;
         children.textContent = err.message;
@@ -114,7 +165,7 @@ function startDebugUI(editor) {
     const nextStop = state.status === "stopped" ? JSON.stringify([state.path, state.line, scopes]) : "";
     if (nextStop === stop) return;
     stop = nextStop;
-    variablesPanel.replaceChildren(...scopes.map((s) => group(s.name, undefined, "", s.variablesReference)));
+    variablesPanel.replaceChildren(...scopes.map((s) => scope(s.name, s.variablesReference)));
     if (variablesPanel.firstChild) variablesPanel.firstChild.open = true;
     draw();
     if (state.path && state.path !== modelPath()) {

@@ -77,6 +77,8 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 #variables .leaf { padding-left: 22px; }
 #variables details > div { padding-left: 12px; }
 #variables .name { color: #9cdcfe; }
+#variables .count { display: block; padding: 2px 22px; }
+#variables .count input { width: 60px; border: 0; background: #3c3c3c; color: inherit; font: inherit; }
 
 /* Decorations inside Monaco. */
 .breakpoint { cursor: pointer; }

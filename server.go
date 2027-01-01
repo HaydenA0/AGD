@@ -90,6 +90,25 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(variables)
 	})
+	// POST, because evaluating an expression can change the program.
+	mux.HandleFunc("POST /api/debug/elements", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Expr  string `json:"expr"`
+			Count int    `json:"count"`
+		}
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		elements, err := dbg.elements(body.Expr, body.Count)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(elements)
+	})
 	mux.HandleFunc("GET /api/debug/events", func(w http.ResponseWriter, r *http.Request) {
 		streamState(w, r, dbg)
 	})

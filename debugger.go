@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
-const maxOutput = 64 << 10
+const (
+	maxOutput   = 64 << 10
+	maxElements = 1000
+)
 
 var (
 	errBusy       = errors.New("a program is already being debugged")
@@ -38,6 +43,7 @@ type variable struct {
 	Value string `json:"value"`
 	Type  string `json:"type"`
 	Ref   int    `json:"variablesReference"` // not 0 if it has children
+	Expr  string `json:"evaluateName"`       // evaluates to this variable
 }
 
 // debugger runs at most one debug session at a time.
@@ -53,6 +59,7 @@ type debugger struct {
 
 type session struct {
 	adapter     *adapter
+	frame       int           // the stack frame on screen, guarded by debugger.mu
 	initialized chan struct{} // the adapter is ready for breakpoints
 	events      chan dapMessage
 	stop        chan struct{} // closed to ask the session to end
@@ -249,6 +256,8 @@ func (d *debugger) launch(s *session, program string, breakpoints map[string][]i
 		"terminal": "console", // the program's output arrives as output events
 		// Loads the formatters for Rust types. C needs none.
 		"sourceLanguages": []string{"rust"},
+		// Show a pointer's address, not the first value it points to.
+		"_adapterSettings": map[string]any{"dereferencePointers": false},
 	})
 	if err != nil {
 		return err
@@ -338,23 +347,65 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 		message = "Stopped: " + strings.TrimSpace(event.Description)
 	}
 	d.update(func(st *debugState) {
+		s.frame = frame.ID
 		st.Status, st.Message = "stopped", message
 		st.Path, st.Line, st.Scopes = path, frame.Line, result.Scopes
 	})
 	return nil
 }
 
+// stoppedSession returns the session and the frame on screen.
+func (d *debugger) stoppedSession() (*session, int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.session == nil || d.state.Status != "stopped" {
+		return nil, 0, errNotStopped
+	}
+	return d.session, d.session.frame, nil
+}
+
+// lengthSuffix is the length in the expressions made by elements. The adapter
+// names their children "head,[1][0].next", which it can't evaluate itself;
+// "head[0].next" works.
+var lengthSuffix = regexp.MustCompile(`,\[\d+\]`)
+
 // variables returns the children of a scope or of a variable.
 func (d *debugger) variables(ref int) ([]variable, error) {
-	d.mu.Lock()
-	s, status := d.session, d.state.Status
-	d.mu.Unlock()
-	if s == nil || status != "stopped" {
-		return nil, errNotStopped
+	s, _, err := d.stoppedSession()
+	if err != nil {
+		return nil, err
 	}
-	result := struct{ Variables []variable }{[]variable{}}
-	err := s.adapter.request("variables", map[string]any{"variablesReference": ref}, &result)
-	return result.Variables, err
+	result := struct{ Variables []variable }{}
+	if err := s.adapter.request("variables", map[string]any{"variablesReference": ref}, &result); err != nil {
+		return nil, err
+	}
+	// The adapter adds a nameless error entry to pointers to plain values.
+	result.Variables = slices.DeleteFunc(result.Variables, func(v variable) bool { return v.Name == "" })
+	for i, v := range result.Variables {
+		result.Variables[i].Expr = lengthSuffix.ReplaceAllString(v.Expr, "")
+	}
+	return result.Variables, nil
+}
+
+// elements returns the first count values that the pointer expr points to.
+// Debug info has no array length for a pointer, so the caller picks count.
+func (d *debugger) elements(expr string, count int) ([]variable, error) {
+	if count < 1 || count > maxElements {
+		return nil, fmt.Errorf("the number of elements must be from 1 to %d", maxElements)
+	}
+	s, frame, err := d.stoppedSession()
+	if err != nil {
+		return nil, err
+	}
+	var array struct{ VariablesReference int }
+	err = s.adapter.request("evaluate", map[string]any{
+		"expression": fmt.Sprintf("%s,[%d]", expr, count), "frameId": frame, "context": "watch",
+	}, &array)
+	if err != nil {
+		return nil, err
+	}
+	children, err := d.variables(array.VariablesReference)
+	return slices.DeleteFunc(children, func(v variable) bool { return v.Name == "[raw]" }), err
 }
 
 // disconnect has the adapter kill the program.
