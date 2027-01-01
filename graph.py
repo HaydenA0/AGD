@@ -148,6 +148,9 @@ class Memory:
         self.pages = {}  # page -> (start, data) of the piece around it that was read
         self.chunks = []  # where the memory returned by malloc starts
         self.sizes = []  # and how much of it is usable
+        self.free = []  # and whether it is surely free; malloc hides some
+        self.rest = 0  # bytes at the end of the heap that were never used
+        self.own = None  # the chunk in which malloc keeps its lists of free ones
         for start, end, name in self.regions:
             if name == "[heap]":
                 self.read_chunks(start, end)
@@ -190,11 +193,20 @@ class Memory:
         data = self.read(start, end - start)
         offset = 0
         while data and offset + 16 <= len(data):
-            size = struct.unpack_from("<Q", data, offset + 8)[0] & ~15
+            word = struct.unpack_from("<Q", data, offset + 8)[0]
+            size = word & ~15
             if size < 32 or offset + size > len(data):
                 break
+            if not word & 1 and self.free:
+                self.free[-1] = True
+            if offset + size == len(data):
+                self.rest = size
+                break
+            if offset == 0 and 512 < size < 1024:
+                self.own = start + 16
             self.chunks.append(start + offset + 16)
             self.sizes.append(size - 8)
+            self.free.append(False)
             offset += size
 
     def chunk(self, address):

@@ -173,6 +173,34 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(graph)
 	})
+	mux.HandleFunc("GET /api/debug/map", func(w http.ResponseWriter, r *http.Request) {
+		memoryMap, err := dbg.memoryMap()
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(memoryMap)
+	})
+	mux.HandleFunc("GET /api/debug/memory", func(w http.ResponseWriter, r *http.Request) {
+		address, err := strconv.ParseUint(r.URL.Query().Get("address"), 10, 64)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		count, err := strconv.Atoi(r.URL.Query().Get("count"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		data, err := dbg.readMemory(address, count)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Write(data)
+	})
 	mux.HandleFunc("GET /api/debug/events", func(w http.ResponseWriter, r *http.Request) {
 		streamState(w, r, dbg)
 	})

@@ -24,6 +24,10 @@ function startDebugUI(editor) {
   programInput.value = sessionStorage.getItem("program") ?? "";
   const lookup = createLookup(editor);
   const graph = createGraph(document.getElementById("graph-view"));
+  const memory = createMemoryMap(document.getElementById("memory-view"), (key, label) => {
+    graph.startAt(key, label);
+    document.querySelector('#views [data-view="graph-view"]').click();
+  });
   const trackBox = document.getElementById("track");
   trackBox.checked = sessionStorage.getItem("trackMemory") === "true";
   trackBox.onchange = () => sessionStorage.setItem("trackMemory", trackBox.checked);
@@ -171,9 +175,11 @@ function startDebugUI(editor) {
     if (stop) {
       variables.show(state);
       graph.show(state);
+      memory.show(state);
     } else {
       variables.clear();
       graph.clear();
+      memory.clear();
     }
     lookup.setActive(stop !== 0);
     draw();
@@ -215,6 +221,7 @@ function startDebugUI(editor) {
       }
       viewDivider.hidden = !show;
       graph.setVisible(show && button.dataset.view === "graph-view");
+      memory.setVisible(show && button.dataset.view === "memory-view");
     };
   }
 
@@ -239,6 +246,7 @@ function startDebugUI(editor) {
     for (const button of resumeButtons) button.disabled = true;
     variables.cancel();
     graph.cancel();
+    memory.cancel();
     lookup.cancel();
     try {
       const response = await fetch("/api/debug/resume", {
@@ -249,6 +257,7 @@ function startDebugUI(editor) {
     } catch (err) {
       variables.resumeFailed();
       graph.resumeFailed();
+      memory.resumeFailed();
       lookup.setActive(true);
       for (const button of resumeButtons) button.disabled = state.status !== "stopped";
       statusText.textContent = statusText.title = err.message;

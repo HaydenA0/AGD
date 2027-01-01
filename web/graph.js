@@ -867,6 +867,11 @@ function createGraph(panel) {
       autoFit = true;
       empty();
     },
+    // Draws only what this object leads to. The key is its address in hex.
+    startAt(key, label) {
+      trail = [{ key, label }];
+      moveTo();
+    },
     setVisible(value) {
       visible = value;
       if (visible && state && drawn !== state.stop) refresh();

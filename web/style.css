@@ -69,7 +69,29 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #view-divider[hidden], .view[hidden] { display: none; }
 #view-divider:hover { background: #007acc; }
 .view { position: relative; flex: none; height: var(--view-height, 55vh); overflow: hidden; }
-#memory-view { padding: 16px; color: #909090; }
+#memory-view { display: flex; flex-direction: column; user-select: none; font: 12px monospace; background: #1a1a1c; }
+#memory-view[hidden], #memory-view [hidden] { display: none; }
+#memory-view button { padding: 3px 10px; border: 0; background: #3c3c3c; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
+#memory-view button:hover { background: #505055; }
+.map-empty { padding: 16px; color: #b0b0b0; }
+.map-panes { flex: 1; min-height: 0; display: flex; gap: 1px; background: #3c3c3c; }
+.map-pane { position: relative; flex: 9; min-width: 0; overflow: hidden; }
+.map-pane + .map-pane { flex: 11; }
+.map-pane canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+.map-pane canvas:active { cursor: grabbing; }
+.map-title { position: absolute; top: 0; left: 0; right: 0; height: 30px; padding: 7px 10px; background: #1a1a1c; font-weight: 600; pointer-events: none; }
+#memory-view .map-fit { position: absolute; top: 4px; right: 6px; }
+.map-bar { flex: none; display: flex; gap: 14px; align-items: center; padding: 5px 10px; border-top: 1px solid #3c3c3c; color: #b0b0b0; white-space: nowrap; overflow: hidden; }
+.map-key::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 5px; background: var(--color); }
+.map-note { overflow: hidden; text-overflow: ellipsis; color: #909090; }
+.map-tip, .map-details { position: absolute; z-index: 2; max-width: 380px; padding: 8px 10px; border: 1px solid #5a5a60; background: #252526; box-shadow: 0 4px 16px #000000a0; color: #b8b8b8; line-height: 1.5; overflow-wrap: anywhere; }
+.map-tip { pointer-events: none; z-index: 3; }
+.map-tip strong, .map-details strong { color: #ffffff; }
+.map-tip .field, .map-details .field { color: #9cdcfe; }
+.map-tip .changed { color: #ffc34d; }
+.map-details { right: 8px; bottom: 36px; padding-right: 36px; }
+.map-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+#memory-view .map-close { position: absolute; top: 4px; right: 4px; padding: 2px 8px; background: none; }
 
 #graph-view { cursor: grab; user-select: none; font: 12px monospace; background: #1a1a1c; }
 #graph-view:active { cursor: grabbing; }
