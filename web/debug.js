@@ -87,13 +87,47 @@ async function startDebugUI(editor) {
     continueButton.textContent = skipTarget ? `Skip to line ${skipTarget.line}` : "Continue";
   }
 
+  const number = (n) => n.toLocaleString("en-US");
+  const many = (n, word) => `${number(n)} ${word}${n === 1 ? "" : "s"}`;
+  const formatBytes = (n) => n < 1000 ? many(n, "byte") : n < 1e6 ? `${(n / 1e3).toPrecision(3)} KB` : n < 1e9 ? `${(n / 1e6).toPrecision(3)} MB` : `${number(Math.round(n / 1e8) / 10)} GB`;
+
   // Only the average of many runs is exact enough for microseconds.
-  function formatTime({ ms, percent, calls }, average) {
+  function formatMs(ms, average) {
     const us = ms * 1000;
-    const time = ms >= 10000 ? `${(ms / 1000).toFixed(1)} s` : ms >= 1000 ? `${(ms / 1000).toFixed(2)} s`
+    return ms >= 10000 ? `${(ms / 1000).toFixed(1)} s` : ms >= 1000 ? `${(ms / 1000).toFixed(2)} s`
       : ms >= 10 || !average ? `${Math.round(ms)} ms` : us >= 10 ? `${Math.round(us)} µs` : us >= 0.1 ? `${us.toFixed(1)} µs` : "<0.1 µs";
-    const count = calls ? ` · ${calls.toLocaleString("en-US")} ${calls === 1 ? "call" : "calls"}` : "";
-    return `${time} (${percent < 1 ? "<1" : Math.round(percent)}%)${count}`;
+  }
+
+  // The text behind a line. Functions also have the calls and allocations.
+  function formatTiming({ ms, percent, samples, calls, allocations, allocatingMs = 0 }, isFunction, average) {
+    const parts = [];
+    if (samples) parts.push(`${formatMs(ms, average)} (${percent < 1 ? "<1" : Math.round(percent)}%)`);
+    if (isFunction && calls) parts.push(many(calls, "call"));
+    if (isFunction && allocations) {
+      const time = allocatingMs >= (average ? 0.00005 : 0.5) ? ` (${formatMs(allocatingMs, average)})` : "";
+      parts.push(many(allocations.count, "alloc") + time);
+    }
+    return parts.join(" · ");
+  }
+
+  // Everything about a line, for when the mouse is over it.
+  function describeLine({ ms, samples, calls, runs, allocations, allocatingMs = 0 }, average) {
+    const text = [];
+    if (calls) {
+      const each = ms * 1e6 / calls;
+      const time = each >= 1e6 ? formatMs(each / 1e6, average) : each >= 1000 ? `${(each / 1000).toPrecision(3)} µs` : `${each >= 10 ? Math.round(each) : each.toFixed(1)} ns`;
+      text.push(`Called **${number(calls)}** ${calls === 1 ? "time" : "times"}${samples && calls > 1 ? `, about ${time} each` : ""}`);
+    } else if (runs) {
+      text.push(runs.count ? `Ran **${number(runs.count)}** ${runs.count === 1 ? "time" : "times"}` : "Never ran");
+      if (runs.most > runs.count) text.push(`A part of this line ran **${number(runs.most)}** ${runs.most === 1 ? "time" : "times"}`);
+    }
+    if (samples) text.push(`Took ${formatMs(ms, average)}`);
+    if (allocations) {
+      const grown = allocations.grown ? `, ${number(allocations.grown)} of them to resize existing memory` : "";
+      text.push(`**${number(allocations.count)}** ${allocations.count === 1 ? "allocation" : "allocations"}, ${formatBytes(allocations.bytes)} in total${grown}`);
+    }
+    if (allocatingMs > 0) text.push(`${formatMs(allocatingMs, average)} (${Math.round(100 * allocatingMs / ms)}% of its time) went into allocating and freeing memory`);
+    return text.join("\n\n");
   }
 
   // Shows the times behind the functions and the hot lines of the open file.
@@ -108,8 +142,13 @@ async function startDebugUI(editor) {
       return; // the connection's own message says what is wrong
     }
     if (editor.getModel() !== model) return; // another file was opened meanwhile
-    const { functions, lines, hottest, changed, average } = profile;
-    times.set(model ? [...functions, ...lines].filter((t) => t.line <= model.getLineCount()).map((t) => {
+    const { functions, lines, details, hottest, changed, average } = profile;
+    const inFile = (t) => t.line <= model.getLineCount();
+    const hovers = model ? details.filter(inFile).map((t) => ({
+      range: new monaco.Range(t.line, 1, t.line, model.getLineMaxColumn(t.line)),
+      options: { hoverMessage: { value: describeLine(t, average) } },
+    })).filter((h) => h.options.hoverMessage.value) : [];
+    times.set(model ? [...functions, ...lines].filter(inFile).map((t) => {
       const column = model.getLineMaxColumn(t.line);
       const heat = t.percent >= 50 ? " hot" : t.percent >= 10 ? " warm" : "";
       return {
@@ -117,12 +156,12 @@ async function startDebugUI(editor) {
         options: {
           showIfCollapsed: true,
           // Lines don't break at these spaces.
-          after: { content: `    ${formatTime(t, average)}`.replaceAll(" ", "\u00a0"), inlineClassName: `time${heat}`, cursorStops: monaco.editor.InjectedTextCursorStops.None },
+          after: { content: `    ${formatTiming(t, functions.includes(t), average)}`.replaceAll(" ", "\u00a0"), inlineClassName: `time${heat}`, cursorStops: monaco.editor.InjectedTextCursorStops.None },
         },
       };
-    }) : []);
+    }).concat(hovers) : []);
     // A time behind a long line must not end up outside of the window.
-    editor.updateOptions({ wordWrap: times.length ? "on" : "off" });
+    editor.updateOptions({ wordWrap: functions.length + lines.length ? "on" : "off" });
     if (changed) statusText.textContent = statusText.title = `${path} was changed after it was profiled. Profile again to see its times.`;
     if (!isNew || !hottest.path || functions.length || lines.length) return;
     revealLine = hottest;

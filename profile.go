@@ -28,23 +28,33 @@ const hotLine = 0.01
 
 // timing is the time that a function or a line took, with all that it called.
 type timing struct {
-	Line    int     `json:"line"`
-	Name    string  `json:"name,omitempty"` // of a function
-	Ms      float64 `json:"ms"`
-	Percent float64 `json:"percent"` // of the program's time
-	Samples int     `json:"samples"`
-	Calls   uint64  `json:"calls,omitempty"` // of a function, in one run; 0 if unknown
+	Line         int          `json:"line"`
+	Name         string       `json:"name,omitempty"` // of a function
+	Ms           float64      `json:"ms"`
+	Percent      float64      `json:"percent"` // of the program's time
+	Samples      int          `json:"samples"`
+	AllocatingMs float64      `json:"allocatingMs,omitempty"` // the part of Ms that went into allocating and freeing memory
+	Calls        uint64       `json:"calls,omitempty"`        // of a function, in one run; 0 if unknown
+	Allocations  *allocations `json:"allocations,omitempty"`  // in one run; nil if there are none, or unknown
+	Runs         *lineRuns    `json:"runs,omitempty"`         // of a line; nil if unknown
 }
 
 // profile is where a program spent its time.
 type profile struct {
 	began     time.Time // files that changed later don't match it
 	functions map[string][]timing
-	lines     map[string][]timing
+	lines     map[string][]timing // the hot ones
+	all       map[string][]timing // every line with samples
 	hottest   spotInFile
-	runs      int                // the times are the average of this many
-	calls     callCounts         // nil until they are counted
+	runs      int // the times are the average of this many
+	counts    runCounts
 	ended     syscall.WaitStatus // how the program did, for a single run
+}
+
+// runCounts are from runs that only count, because that would distort the times.
+type runCounts struct {
+	allocations *allocationCounts // nil until they are counted
+	code        *codeCounts       // the same
 }
 
 // profiledRun is a program that was profiled, to run it again.
@@ -54,7 +64,7 @@ type profiledRun struct {
 	began   time.Time
 	input   string // what the user typed
 	status  int    // its exit code
-	calls   callCounts
+	counts  runCounts
 }
 
 type spotInFile struct {
@@ -66,6 +76,7 @@ type spotInFile struct {
 type fileProfile struct {
 	Functions []timing   `json:"functions"`
 	Lines     []timing   `json:"lines"`
+	Details   []timing   `json:"details"` // of every line that is known about, and the functions in full
 	Changed   bool       `json:"changed"` // since the profile, so there are no times
 	Hottest   spotInFile `json:"hottest"` // in all files
 	Average   bool       `json:"average"` // of many runs
@@ -126,9 +137,7 @@ func (d *debugger) startProfile(program string, t *target, arguments []string) e
 					d.again = &profiledRun{program: program, how: how, began: began, input: b.typed}
 				}
 				d.mu.Unlock()
-				if t != nil {
-					message += d.addCalls(ctx, p, *t, program, how, b.typed)
-				}
+				message += d.addCounts(ctx, p, t, program, how, b.typed)
 			}
 		} else if ctx.Err() != nil {
 			message = "Stopped"
@@ -142,31 +151,72 @@ func (d *debugger) startProfile(program string, t *target, arguments []string) e
 	return nil
 }
 
-// addCalls counts the calls for the profile p that was just made, which is on
-// display already. It returns what to add to the message about the profile.
-func (d *debugger) addCalls(ctx context.Context, p *profile, t target, program string, how launchOptions, input string) string {
-	const without = ". The calls were not counted"
+// addCounts counts for the profile p that was just made, which is on display
+// already. Each kind of count takes a run of its own. t is nil for a program
+// that agd can't build. It returns what to add to the message about the profile.
+func (d *debugger) addCounts(ctx context.Context, p *profile, t *target, program string, how launchOptions, input string) string {
 	if ctx.Err() != nil { // a run to the end could take forever
-		return without
+		return ". Stopped programs get no counts"
 	}
-	d.update(func(st *debugState) { st.Message = "Counting the calls in a second run. Stop keeps the times" })
-	calls, err := d.countCalls(ctx, t, program, how, input, p.ended)
+	show := func(counts runCounts) {
+		d.mu.Lock()
+		counted := *p
+		counted.counts = counts
+		d.profile = &counted
+		d.counted++
+		if d.again != nil {
+			d.again.counts = counts
+		}
+		d.mu.Unlock()
+		d.update(func(*debugState) {})
+	}
+	counts, message := runCounts{}, ""
+	d.update(func(st *debugState) { st.Message = "Counting allocations in another run. Stop keeps the times" })
+	allocations, err := d.countAllocations(ctx, program, how, input, p.ended)
+	if err == nil {
+		counts.allocations = allocations
+		show(counts)
+	} else if ctx.Err() == nil {
+		message = ". The allocations were not counted: " + err.Error()
+	}
+	if t != nil && ctx.Err() == nil {
+		d.update(func(st *debugState) { st.Message = "Counting calls in another run. Stop keeps the times" })
+		code, err := d.countCalls(ctx, *t, program, how, input, p.ended)
+		if err == nil {
+			counts.code = code
+			show(counts)
+		} else if ctx.Err() == nil {
+			message += ". The calls were not counted: " + err.Error()
+		}
+	}
 	if ctx.Err() != nil {
-		return without
+		message += ". Stopped counting"
 	}
-	if err != nil {
-		return without + ": " + err.Error()
+	return message
+}
+
+// countingRun runs the program to its end, and calls read just before that
+// with everything still in memory. The run has to end like the profiled one.
+func countingRun(ctx context.Context, cmd *exec.Cmd, ended syscall.WaitStatus, u *unwinder, read func() error) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	readErr := errors.New("the program ended too suddenly")
+	err := runUntilExit(ctx, cmd, func(pid int) {
+		if readErr = u.attach(pid); readErr == nil {
+			u.load()
+			readErr = read()
+		}
+	})
+	if err = errors.Join(err, readErr); err != nil {
+		return err
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	counted := *p
-	counted.calls = calls
-	d.profile = &counted
-	d.counted++
-	if d.again != nil {
-		d.again.calls = calls
+	// What its child processes left behind must not keep running.
+	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	status := cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if status.ExitStatus() != ended.ExitStatus() || status.Signaled() != ended.Signaled() {
+		return errors.New("that run ended differently: " + cmd.ProcessState.String())
 	}
-	return ""
+	return nil
 }
 
 // command returns the program, ready to start in a process group of its own.
@@ -296,7 +346,7 @@ func (d *debugger) repeatProfile() error {
 		}
 		d.mu.Lock()
 		if p != nil {
-			p.began, p.calls = again.began, again.calls
+			p.began, p.counts = again.began, again.counts
 			d.profile = p
 			d.profiles++
 		}
@@ -497,106 +547,74 @@ func (c *stackCounter) add(addresses []uint64, time time.Duration) {
 // times are the average of the runs. With several, the percentages leave out
 // the time outside of the folder's code: that is for starting the program.
 func (c *stackCounter) profile(u *unwinder, folder string, runs int) *profile {
-	// The addresses of each file
-	files := map[string][]uint64{}
-	type location struct {
-		path    string
-		address uint64
-	}
-	locations := map[uint64]location{}
+	stacks := map[string][]uint64{}
+	var addresses []uint64
 	for key := range c.counts {
-		for i := 0; i < len(key); i += 8 {
-			address := binary.LittleEndian.Uint64([]byte(key[i : i+8]))
-			if _, ok := locations[address]; ok {
-				continue
-			}
-			l := location{}
-			if m := u.find(address); m != nil {
-				l = location{m.path, address - m.bias}
-				files[m.path] = append(files[m.path], l.address)
-			}
-			locations[address] = l
+		stack := make([]uint64, len(key)/8)
+		for i := range stack {
+			stack[i] = binary.LittleEndian.Uint64([]byte(key[8*i:]))
 		}
+		stacks[key] = stack
+		addresses = append(addresses, stack...)
 	}
-	places := map[string]map[uint64][]sourcePlace{}
-	for path, addresses := range files {
-		if data := openDebugInfo(path); data != nil {
-			places[path] = data.places(addresses)
-			data.close()
-		}
-	}
-
-	inFolder := map[string]string{} // path of a source file -> relative to the folder, or empty
-	relative := func(path string) string {
-		r, ok := inFolder[path]
-		if !ok {
-			var err error
-			if r, err = filepath.Rel(folder, path); err != nil || path == "" || !filepath.IsLocal(r) {
-				r = ""
-			}
-			inFolder[path] = r
-		}
-		return r
-	}
-	type functionKey struct {
-		path string
-		line int
-	}
-	functions, lines, own := map[functionKey]tally{}, map[functionKey]tally{}, map[functionKey]tally{}
-	names := map[functionKey]string{}
+	places := findPlaces(u, folder, addresses)
+	allocating := places.allocating()
+	functions, lines, own := map[sourceLine]tally{}, map[sourceLine]tally{}, map[sourceLine]tally{}
+	inFunctions, inLines := map[sourceLine]tally{}, map[sourceLine]tally{} // the part of it for allocating
+	names := map[sourceLine]string{}
 	for key, count := range c.counts {
-		// A recursive function is on the stack several times, but its time
-		// counts once.
-		seenFunctions, seenLines := map[functionKey]bool{}, map[functionKey]bool{}
-		first := true
-		for i := 0; i < len(key); i += 8 {
-			l := locations[binary.LittleEndian.Uint64([]byte(key[i:i+8]))]
-			for _, at := range places[l.path][l.address] {
-				if path := relative(at.file); path != "" && at.line > 0 {
-					k := functionKey{path, at.line}
-					if !seenLines[k] {
-						seenLines[k] = true
-						lines[k] = lines[k].plus(count)
-					}
-					if first {
-						first = false
-						own[k] = own[k].plus(count)
-						c.own = c.own.plus(count)
-					}
-				}
-				if path := relative(at.function.file); path != "" && at.function.line > 0 && !at.function.isClosure() {
-					k := functionKey{path, at.function.line}
-					if !seenFunctions[k] {
-						seenFunctions[k] = true
-						functions[k] = functions[k].plus(count)
-						names[k] = at.function.name
-					}
-				}
+		stack := stacks[key]
+		from := len(stack) // whoever is from here on called an allocating function
+		for i, address := range stack {
+			if allocating(address, i == 0) {
+				from = i
+				break
 			}
 		}
+		places.visit(stack, func(at int, k sourceLine, name string) {
+			functions[k] = functions[k].plus(count)
+			names[k] = name
+			if at >= from {
+				inFunctions[k] = inFunctions[k].plus(count)
+			}
+		}, func(at int, k sourceLine, first bool) {
+			lines[k] = lines[k].plus(count)
+			if at >= from {
+				inLines[k] = inLines[k].plus(count)
+			}
+			if first {
+				own[k] = own[k].plus(count)
+				c.own = c.own.plus(count)
+			}
+		})
 	}
 
-	p := &profile{functions: map[string][]timing{}, lines: map[string][]timing{}, runs: runs}
+	p := &profile{functions: map[string][]timing{}, lines: map[string][]timing{}, all: map[string][]timing{}, runs: runs}
 	missing := 1 + float64(c.lost)/float64(max(1, c.total.samples))
 	all := c.total.time
 	if runs > 1 {
 		all = c.own.time
 	}
 	share := func(t tally) float64 { return float64(t.time) / float64(max(1, all)) }
-	entry := func(k functionKey, count tally) timing {
-		ms := count.time.Seconds() * 1000 * missing / float64(runs)
-		return timing{Line: k.line, Name: names[k], Ms: ms, Percent: 100 * share(count), Samples: count.samples}
+	milliseconds := func(t tally) float64 { return t.time.Seconds() * 1000 * missing / float64(runs) }
+	entry := func(k sourceLine, count, allocating tally) timing {
+		return timing{Line: k.line, Name: names[k], Ms: milliseconds(count), Percent: 100 * share(count), Samples: count.samples, AllocatingMs: milliseconds(allocating)}
 	}
 	for k, count := range functions {
-		p.functions[k.path] = append(p.functions[k.path], entry(k, count))
+		p.functions[k.path] = append(p.functions[k.path], entry(k, count, inFunctions[k]))
 	}
 	for k, count := range lines {
+		if _, isFunction := functions[k]; isFunction {
+			continue
+		}
+		e := entry(k, count, inLines[k])
+		p.all[k.path] = append(p.all[k.path], e)
 		// One sample can be anywhere, so it doesn't make a line hot.
-		if _, isFunction := functions[k]; !isFunction && count.samples > 1 && share(count) >= hotLine {
-			p.lines[k.path] = append(p.lines[k.path], entry(k, count))
+		if count.samples > 1 && share(count) >= hotLine {
+			p.lines[k.path] = append(p.lines[k.path], e)
 		}
 	}
-	for _, timings := range []map[string][]timing{p.functions, p.lines} {
+	for _, timings := range []map[string][]timing{p.functions, p.lines, p.all} {
 		for _, list := range timings {
 			slices.SortFunc(list, func(a, b timing) int { return cmp.Compare(a.Line, b.Line) })
 		}
@@ -615,24 +633,78 @@ func (d *debugger) profileOf(root *os.Root, path string) fileProfile {
 	d.mu.Lock()
 	p := d.profile
 	d.mu.Unlock()
-	result := fileProfile{Functions: []timing{}, Lines: []timing{}}
+	result := fileProfile{Functions: []timing{}, Lines: []timing{}, Details: []timing{}}
 	if p == nil {
 		return result
 	}
 	result.Hottest, result.Average = p.hottest, p.runs > 1
+	functions, details := p.details(path)
 	info, err := root.Stat(path)
-	if err != nil || len(p.functions[path])+len(p.lines[path]) == 0 {
+	if err != nil || len(functions)+len(details) == 0 {
 		return result
 	}
 	if result.Changed = info.ModTime().After(p.began); !result.Changed {
-		result.Functions = append(result.Functions, p.functions[path]...)
-		for i := range result.Functions {
-			f := &result.Functions[i]
-			f.Calls = p.calls[path][f.Line]
-		}
+		result.Functions = append(result.Functions, functions...)
 		result.Lines = append(result.Lines, p.lines[path]...)
+		result.Details = append(result.Details, details...)
 	}
 	return result
+}
+
+// details returns the functions of a file, and all its lines including those of
+// the functions, with everything that is known about them. Functions that
+// allocate are there even if they were too fast for the samples.
+func (p *profile) details(path string) (functions, all []timing) {
+	isFunction, lines := map[int]timing{}, map[int]timing{}
+	for _, f := range p.functions[path] {
+		isFunction[f.Line] = f
+	}
+	for _, l := range p.all[path] {
+		lines[l.Line] = l
+	}
+	if a := p.counts.allocations; a != nil {
+		for k, count := range a.functions {
+			if k.path == path {
+				f := isFunction[k.line]
+				f.Line, f.Allocations = k.line, &count
+				isFunction[k.line] = f
+			}
+		}
+		for k, count := range a.lines {
+			if _, ok := isFunction[k.line]; k.path == path && !ok {
+				l := lines[k.line]
+				l.Line, l.Allocations = k.line, &count
+				lines[k.line] = l
+			}
+		}
+	}
+	if c := p.counts.code; c != nil {
+		for line, f := range isFunction {
+			f.Calls = c.calls[path][line]
+			isFunction[line] = f
+		}
+		for line, runs := range c.lines[path] {
+			if _, ok := isFunction[line]; !ok {
+				l := lines[line]
+				l.Line, l.Runs = line, &runs
+				if runs.isFunction { // without samples
+					l.Calls, l.Runs = c.calls[path][line], nil
+				}
+				lines[line] = l
+			}
+		}
+	}
+	for _, f := range isFunction {
+		functions = append(functions, f)
+		all = append(all, f)
+	}
+	for _, l := range lines {
+		all = append(all, l)
+	}
+	for _, list := range [][]timing{functions, all} {
+		slices.SortFunc(list, func(a, b timing) int { return cmp.Compare(a.Line, b.Line) })
+	}
+	return functions, all
 }
 
 // findProgram returns the absolute path of a program that the user entered.

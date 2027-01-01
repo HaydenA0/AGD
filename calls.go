@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"compress/zlib"
 	"context"
 	"crypto/md5"
@@ -10,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -36,13 +39,25 @@ case "$*" in
 esac
 `
 
-// callCounts are by path in the folder, then by the line of the function.
-type callCounts map[string]map[int]uint64
+// codeCounts are by path in the folder, then by line.
+type codeCounts struct {
+	calls map[string]map[int]uint64 // by the line where the function or closure begins
+	lines map[string]map[int]lineRuns
+}
+
+// lineRuns is how often the code at the beginning of a line ran, and the most
+// that any other part of the line did, such as a closure.
+type lineRuns struct {
+	Count uint64 `json:"count"`
+	Most  uint64 `json:"most"`
+
+	isFunction bool // a function begins here
+}
 
 // countCalls builds the target with counters and runs it once, with the same
 // input as the profiled run and without its output. That run has to end like
 // the profiled one.
-func (d *debugger) countCalls(ctx context.Context, t target, program string, how launchOptions, input string, ended syscall.WaitStatus) (callCounts, error) {
+func (d *debugger) countCalls(ctx context.Context, t target, program string, how launchOptions, input string, ended syscall.WaitStatus) (*codeCounts, error) {
 	state, err := stateFolder()
 	if err != nil {
 		return nil, err
@@ -82,36 +97,22 @@ func (d *debugger) countCalls(ctx context.Context, t target, program string, how
 	cmd := how.command(counted)
 	cmd.Stdin = strings.NewReader(input)
 	cmd.Env = append(cmd.Env, "LLVM_PROFILE_FILE=/dev/null") // or it writes a file into the folder
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	var counters []byte
-	readErr := errors.New("the program ended too suddenly")
-	err = runUntilExit(ctx, cmd, func(pid int) {
-		u := newUnwinder()
-		defer u.close()
-		if readErr = u.attach(pid); readErr != nil {
-			return
-		}
-		u.load()
-		readErr = errors.New("its counters were not found in memory")
+	u := newUnwinder()
+	defer u.close()
+	counters := make([]byte, table.size)
+	err = countingRun(ctx, cmd, ended, u, func() error {
 		for _, m := range u.modules {
 			if m.path == counted {
-				counters = make([]byte, table.size)
-				_, readErr = u.memory.ReadAt(counters, int64(table.address+m.bias))
-				return
+				_, err := u.memory.ReadAt(counters, int64(table.address+m.bias))
+				return err
 			}
 		}
+		return errors.New("its counters were not found in memory")
 	})
-	if err = errors.Join(err, readErr); err != nil {
+	if err != nil {
 		return nil, err
 	}
-	// What its child processes left behind must not keep running.
-	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	status := cmd.ProcessState.Sys().(syscall.WaitStatus)
-	if status.ExitStatus() != ended.ExitStatus() || status.Signaled() != ended.Signaled() {
-		return nil, errors.New("the second run ended differently: " + cmd.ProcessState.String())
-	}
-	return table.calls(counters, d.folder), nil
+	return table.counts(counters, d.folder), nil
 }
 
 // counterTable says which counters belong to which function, see "LLVM Code
@@ -122,10 +123,21 @@ type counterTable struct {
 }
 
 type countedFunction struct {
-	file         string
-	line, column uint64
-	first        []uint64 // the offsets of its counters; several if it was compiled several times
-	entry        *counterSum
+	file    string
+	first   []uint64 // the offsets of its counters; several if it was compiled several times
+	regions []countedRegion
+}
+
+// countedRegion is a part of the source that runs as a whole.
+type countedRegion struct {
+	span
+	sum *counterSum
+}
+
+type span struct{ line, column, endLine, endColumn uint64 }
+
+func (s span) contains(line, column uint64) bool {
+	return (s.line < line || s.line == line && s.column <= column) && (line < s.endLine || line == s.endLine && column < s.endColumn)
 }
 
 // counterSum is a counter, or a sum or difference of two others. The compiler
@@ -332,53 +344,114 @@ func readCountedFunction(data []byte, names []string) (countedFunction, error) {
 			}
 			line += n.next()
 			column := n.next()
-			n.next() // number of lines
+			lines := n.next()
 			end := n.next()
 			isGap := end&(1<<31) != 0
 			if n.err != nil {
 				return f, n.err
 			}
-			if i == 0 && isCode && !isGap && (f.line == 0 || line < f.line || line == f.line && column < f.column) {
+			// Other files are of macros, which the line that uses them covers.
+			if i == 0 && isCode && !isGap {
 				if id >= uint64(len(names)) {
 					return f, errCounterFormat
 				}
-				f.file, f.line, f.column, f.entry = names[id], line, column, counter(code)
+				f.file = names[id]
+				f.regions = append(f.regions, countedRegion{span{line, column, line + lines, end}, counter(code)})
 			}
 		}
 	}
 	return f, n.err
 }
 
-// calls returns the counts of the functions in the folder.
-func (t *counterTable) calls(counters []byte, folder string) callCounts {
-	columns := map[string]map[int]uint64{}
-	result := callCounts{}
+// counts adds the counters up for the source files in the folder.
+func (t *counterTable) counts(counters []byte, folder string) *codeCounts {
+	// A generic function is there once for every type, with the same regions.
+	regions := map[string]map[span]uint64{}
+	result := &codeCounts{map[string]map[int]uint64{}, map[string]map[int]lineRuns{}}
+	entries := map[string]map[int]span{}
 	for _, f := range t.functions {
 		path, err := filepath.Rel(folder, f.file)
-		if err != nil || !filepath.IsLocal(path) || f.entry == nil {
+		if err != nil || !filepath.IsLocal(path) || len(f.regions) == 0 {
 			continue
 		}
-		count := uint64(0)
+		if regions[path] == nil {
+			regions[path], entries[path] = map[span]uint64{}, map[int]span{}
+		}
 		for _, first := range f.first {
-			count += f.entry.value(func(i uint64) uint64 {
-				if at := first + 8*i; at+8 <= uint64(len(counters)) {
-					return binary.LittleEndian.Uint64(counters[at:])
+			known := map[*counterSum]uint64{}
+			for _, r := range f.regions {
+				regions[path][r.span] += r.sum.value(func(i uint64) uint64 {
+					if at := first + 8*i; at+8 <= uint64(len(counters)) {
+						return binary.LittleEndian.Uint64(counters[at:])
+					}
+					return 0
+				}, known)
+			}
+		}
+		entry := slices.MinFunc(f.regions, func(a, b countedRegion) int { return a.compare(b.span) }).span
+		// A closure on the line of its function begins further right.
+		line := int(entry.line)
+		if old, ok := entries[path][line]; !ok || entry.compare(old) < 0 {
+			entries[path][line] = entry
+		}
+	}
+	for path, counts := range regions {
+		result.calls[path] = map[int]uint64{}
+		for line, entry := range entries[path] {
+			result.calls[path][line] = counts[entry]
+		}
+		if source, err := os.ReadFile(filepath.Join(folder, path)); err == nil {
+			result.lines[path] = runsOfLines(source, counts)
+		}
+	}
+	return result
+}
+
+// compare sorts by where the spans begin.
+func (s span) compare(o span) int {
+	return cmp.Or(cmp.Compare(s.line, o.line), cmp.Compare(s.column, o.column), cmp.Compare(s.endLine, o.endLine), cmp.Compare(s.endColumn, o.endColumn))
+}
+
+var functionStart = regexp.MustCompile(`^(pub(\([^)]*\))?\s+)?((default|const|async|unsafe|safe|extern(\s+"[^"]*")?)\s+)*fn\s`)
+
+func runsOfLines(source []byte, regions map[span]uint64) map[int]lineRuns {
+	spans := slices.SortedFunc(maps.Keys(regions), span.compare)
+	result := map[int]lineRuns{}
+	next := 0         // the first span that begins after the line
+	var around []span // those that began before and go on
+	line := uint64(0)
+	for text := range bytes.Lines(source) {
+		line++
+		around = slices.DeleteFunc(around, func(s span) bool { return s.endLine < line })
+		from := next
+		for next < len(spans) && spans[next].line <= line {
+			next++
+		}
+		here := spans[from:next]
+		code := bytes.TrimLeft(text, " \t")
+		column := uint64(len(text)-len(code)) + 1
+		if len(bytes.Trim(code, "{}()[];, \t\r\n")) > 0 && !bytes.HasPrefix(code, []byte("//")) {
+			// The one that began last is the innermost.
+			var at *span
+			for _, list := range [][]span{around, here} {
+				for i := range list {
+					if list[i].contains(line, column) {
+						at = &list[i]
+					}
 				}
-				return 0
-			}, map[*counterSum]uint64{})
+			}
+			if at == nil && len(here) > 0 { // for and while have no counter themselves
+				at = &here[0]
+			}
+			if at != nil {
+				runs := lineRuns{regions[*at], regions[*at], functionStart.Match(code)}
+				for _, s := range here {
+					runs.Most = max(runs.Most, regions[s])
+				}
+				result[int(line)] = runs
+			}
 		}
-		if result[path] == nil {
-			result[path], columns[path] = map[int]uint64{}, map[int]uint64{}
-		}
-		// A generic function is there once for every type. A closure on the
-		// line of its function begins further right, and doesn't count.
-		line := int(f.line)
-		switch column, ok := columns[path][line]; {
-		case !ok || f.column < column:
-			columns[path][line], result[path][line] = f.column, count
-		case f.column == column:
-			result[path][line] += count
-		}
+		around = append(around, here...)
 	}
 	return result
 }

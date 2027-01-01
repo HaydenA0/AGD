@@ -19,15 +19,17 @@ const (
 	programEnds = "agd_program_ends"
 )
 
-// buildTracker returns the path of the compiled tracker. It is compiled once
-// and then kept in the user's cache folder.
-func buildTracker() (string, error) {
+func buildTracker() (string, error) { return buildLibrary("tracker", trackerSource) }
+
+// buildLibrary returns the path of a compiled library to preload. It is
+// compiled once and then kept in the user's cache folder.
+func buildLibrary(name string, code []byte, options ...string) (string, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return "", err
 	}
 	folder := filepath.Join(cache, "agd")
-	library := filepath.Join(folder, fmt.Sprintf("tracker-%.8x.so", sha256.Sum256(trackerSource)))
+	library := filepath.Join(folder, fmt.Sprintf("%s-%.8x.so", name, sha256.Sum256(code)))
 	if _, err := os.Stat(library); err == nil {
 		return library, nil
 	}
@@ -40,13 +42,13 @@ func buildTracker() (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(work)
-	source, built := filepath.Join(work, "tracker.c"), filepath.Join(work, "tracker.so")
-	if err := os.WriteFile(source, trackerSource, 0o644); err != nil {
+	source, built := filepath.Join(work, name+".c"), filepath.Join(work, name+".so")
+	if err := os.WriteFile(source, code, 0o644); err != nil {
 		return "", err
 	}
-	out, err := exec.Command("cc", "-shared", "-fPIC", "-O2", "-fno-builtin", "-fvisibility=hidden", "-pthread", source, "-o", built).CombinedOutput()
+	out, err := exec.Command("cc", append([]string{"-shared", "-fPIC", "-O2", "-fno-builtin", "-fvisibility=hidden", "-pthread", source, "-o", built}, options...)...).CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("could not compile the memory tracker: %w\n%s", err, out)
+		return "", fmt.Errorf("could not compile what counts the memory: %w\n%s", err, out)
 	}
 	return library, os.Rename(built, library)
 }

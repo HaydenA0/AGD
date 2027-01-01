@@ -285,9 +285,9 @@ int main(void) {
 	if _, err := fmt.Sscanf(state.Message, "Average of %d runs:", &runs); err != nil || runs < 50 {
 		t.Errorf("%q", state.Message)
 	}
-	// Every run got the input. Two more were not measured.
+	// Every run got the input. Three more were not measured.
 	log, _ := os.ReadFile(filepath.Join(dbg.folder, "runs"))
-	if string(log) != strings.Repeat("x\n", runs+2) {
+	if string(log) != strings.Repeat("x\n", runs+3) {
 		t.Errorf("%d runs, but the program ran %d times", runs, len(log)/2)
 	}
 	root, _ := os.OpenRoot(dbg.folder)
@@ -423,7 +423,7 @@ fn main() {
 		return waitFor(t, dbg, "idle")
 	}
 	state := profile()
-	if state.Counted != 1 || strings.Contains(state.Message, "not counted") {
+	if state.Counted != 2 || strings.Contains(state.Message, "not counted") {
 		t.Fatalf("%+v", state)
 	}
 	if n := strings.Count(state.Output, "ran "); n != 1 {
@@ -461,7 +461,196 @@ fn main() {
 	if left, _ := filepath.Glob(filepath.Join(dbg.folder, "*.profraw")); left != nil {
 		t.Error(left)
 	}
-	if state := profile(); state.Counted != 2 { // everything is built already
+	if state := profile(); state.Counted != 4 { // everything is built already
+		t.Errorf("%+v", state)
+	}
+}
+
+const allocatingProgram = `use std::hint::black_box;
+
+#[inline(never)]
+fn names(n: usize) -> Vec<String> {
+    let mut all = Vec::with_capacity(n);
+    for i in 0..n {
+        let name = black_box("a name of 23 characters").to_string();
+        if i % 4 == 0 {
+            all.push(name);
+        }
+    }
+    all
+}
+
+fn grow(n: u32) -> usize {
+    let mut list: Vec<u32> = Vec::new();
+    for i in 0..n {
+        list.push(black_box(i));
+    }
+    list.len()
+}
+
+#[inline(never)]
+fn calculate(n: u64) -> u64 {
+    (0..n).map(|x| black_box(x)).sum()
+}
+
+fn deep(n: u32) -> usize {
+    if n == 0 { return 0; }
+    black_box(Box::new(n)); deep(n - 1) + 1
+}
+
+fn main() {
+    let mut total = 0;
+    for _ in 0..1000 {
+        total += names(4000).len();
+    }
+    total += calculate(200_000_000) as usize;
+    total += grow(1000);
+    let threads: Vec<_> = (0..4).map(|_| std::thread::spawn(|| deep(500))).collect();
+    for t in threads { total += t.join().unwrap(); }
+    if total == 1 {
+        println!("never");
+    }
+    println!("{total}");
+}
+`
+
+func lineOf(timings []timing, line int) timing {
+	for _, t := range timings {
+		if t.Line == line {
+			return t
+		}
+	}
+	return timing{}
+}
+
+func TestAllocations(t *testing.T) {
+	dbg := cargoProject(t, "Cargo.toml", manifest("allocating", ""), "src/main.rs", allocatingProgram)
+	targets, err := cargoTargets(dbg.folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, _ := os.OpenRoot(dbg.folder)
+	defer root.Close()
+	profile := func() fileProfile {
+		t.Helper()
+		if err := dbg.startProfile("", &targets[0], nil); err != nil {
+			t.Fatal(err)
+		}
+		if state := waitFor(t, dbg, "idle"); strings.Contains(state.Message, "not counted") {
+			t.Fatal(state.Message)
+		}
+		return dbg.profileOf(root, "src/main.rs")
+	}
+	p := profile()
+	for line, want := range map[int]allocations{
+		4:  {4_001_000, 1000 * (4000*23 + 4000*24), 0},
+		15: {9, 4 * (4 + 8 + 16 + 32 + 64 + 128 + 256 + 512 + 1024), 8},
+		28: {2000, 8000, 0},
+	} {
+		if got := lineOf(p.Functions, line).Allocations; got == nil || *got != want {
+			t.Errorf("function on line %d: %+v, want %+v", line, got, want)
+		}
+	}
+	if got := lineOf(p.Functions, 24); got.Allocations != nil || got.AllocatingMs > got.Ms/20 || got.Ms < 20 {
+		t.Errorf("calculate: %+v", got)
+	}
+	names := lineOf(p.Functions, 4)
+	if part := names.AllocatingMs / names.Ms; part < 0.4 || part > 1 {
+		t.Errorf("names takes %.0f ms, and %.0f ms of it for allocations", names.Ms, names.AllocatingMs)
+	}
+	if got := lineOf(p.Details, 7).Allocations; got == nil || got.Count != 4_000_000 {
+		t.Errorf("line 7: %+v", got)
+	}
+	for line, want := range map[int]lineRuns{
+		5: {1000, 1000, false}, 7: {4_000_000, 4_000_000, false}, 9: {1_000_000, 1_000_000, false}, 12: {1000, 1000, false}, 18: {1000, 1000, false},
+		25: {1, 200_000_000, false}, 36: {1000, 1000, false}, 43: {0, 0, false}, 45: {1, 1, false},
+	} {
+		if got := lineOf(p.Details, line).Runs; got == nil || *got != want {
+			t.Errorf("line %d ran %+v, want %+v", line, got, want)
+		}
+	}
+	if got := lineOf(p.Details, 14); got.Line != 0 {
+		t.Errorf("an empty line has details: %+v", got)
+	}
+
+	// An allocator of its own works in the same way if it uses the system's.
+	wrapped := "use std::alloc::{GlobalAlloc, Layout, System};\nstruct A;\n#[global_allocator]\nstatic ALLOCATOR: A = A;\n" +
+		"unsafe impl GlobalAlloc for A {\n    unsafe fn alloc(&self, l: Layout) -> *mut u8 { System.alloc(l) }\n    unsafe fn dealloc(&self, p: *mut u8, l: Layout) { System.dealloc(p, l) }\n}\n"
+	if err := os.WriteFile(filepath.Join(dbg.folder, "src/main.rs"), []byte(wrapped+allocatingProgram), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := lineOf(profile().Functions, 4+8)
+	if got.Allocations == nil || got.Allocations.Count != 4_001_000 || got.AllocatingMs < got.Ms*0.4 {
+		t.Errorf("with a wrapped allocator: %+v", got)
+	}
+}
+
+func TestAllocationsC(t *testing.T) {
+	dbg := build(t, "main.c", `#include <stdlib.h>
+#include <string.h>
+void *volatile sink;
+__attribute__((noinline)) void fill(int n) {
+  for (int i = 0; i < n; i++) {
+    sink = malloc(100);
+    free(sink);
+  }
+}
+int main(void) {
+  fill(3000000);
+  sink = strdup("text");
+  sink = realloc(sink, 5000);
+  return 0;
+}
+`, "gcc", "-g", "-O2")
+	if err := dbg.startProfile("prog", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	state := waitFor(t, dbg, "idle")
+	root, _ := os.OpenRoot(dbg.folder)
+	defer root.Close()
+	p := dbg.profileOf(root, "main.c")
+	fill, main := lineOf(p.Functions, 4), lineOf(p.Functions, 10)
+	if fill.Allocations == nil || *fill.Allocations != (allocations{3_000_000, 300_000_000, 0}) || fill.AllocatingMs < fill.Ms/2 {
+		t.Errorf("%+v %+v", state, fill)
+	}
+	// Almost all samples are in the C library, which is loaded after the start.
+	if fill.Percent < 80 {
+		t.Errorf("fill takes %.0f%%", fill.Percent)
+	}
+	if main.Allocations == nil || *main.Allocations != (allocations{3_000_002, 300_005_005, 1}) {
+		t.Errorf("%+v", main.Allocations)
+	}
+}
+
+// Allocations that don't reach the system's allocator must not look like none.
+func TestOwnAllocator(t *testing.T) {
+	dbg := cargoProject(t, "Cargo.toml", manifest("own", ""), "src/main.rs", `use std::alloc::{GlobalAlloc, Layout};
+use std::sync::atomic::{AtomicUsize, Ordering};
+struct Bump;
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+static mut POOL: [u128; 1 << 16] = [0; 1 << 16];
+unsafe impl GlobalAlloc for Bump {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        (&raw mut POOL as *mut u8).add(NEXT.fetch_add((l.size() + 15) & !15, Ordering::Relaxed))
+    }
+    unsafe fn dealloc(&self, _: *mut u8, _: Layout) {}
+}
+#[global_allocator]
+static ALLOCATOR: Bump = Bump;
+fn main() {
+    let v: Vec<String> = (0..1000).map(|i| i.to_string()).collect();
+    println!("{}", v.len());
+}
+`)
+	targets, err := cargoTargets(dbg.folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dbg.startProfile("", &targets[0], nil); err != nil {
+		t.Fatal(err)
+	}
+	state := waitFor(t, dbg, "idle")
+	if !strings.Contains(state.Message, "allocations were not counted: this program has its own allocator") || state.Counted != 1 {
 		t.Errorf("%+v", state)
 	}
 }
