@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"runtime"
@@ -15,8 +17,8 @@ import (
 	"unsafe"
 )
 
-// The sampler interrupts a program about 1,000 times per second of CPU time
-// and records where it is, with the kernel's perf events. It needs no root:
+// The sampler interrupts a program after every period of CPU time, 1,000 times
+// per second or more, and records where it is, with the kernel's perf events. It needs no root:
 // a user may sample their own programs, except for the time in the kernel.
 
 const (
@@ -28,8 +30,9 @@ const (
 
 // sample is where a thread was. The slices are only valid during the callback.
 type sample struct {
-	registers [17]uint64 // by their DWARF numbers, 16 is the instruction pointer
-	stack     []byte     // what lies above the stack pointer
+	time      time.Duration // what it stands for
+	registers [17]uint64    // by their DWARF numbers, 16 is the instruction pointer
+	stack     []byte        // what lies above the stack pointer
 }
 
 // The order of perf's registers, as DWARF numbers. -1 is for the flags and
@@ -46,40 +49,126 @@ type ring struct {
 type sampler struct {
 	rings []ring
 	lost  uint64
+
+	// For many runs of a short program. With a fixed period, every run would be
+	// sampled at the same moments. So each run gets a random period between
+	// shortest and three times that, which reaches some moments more often than
+	// others. The time of a sample makes up for that, see weight.
+	shortest time.Duration // 0 to use samplePeriod
 }
 
-// startSampled starts the command and samples it from its first instruction.
-func startSampled(cmd *exec.Cmd) (*sampler, error) {
-	// Only the thread that started a traced program can let it go on.
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+// weight returns the time that a sample stands for, if it came after the
+// thread had run for the time at. That is one divided by how many samples per
+// second are to be expected at that moment, for all periods that are possible.
+func weight(at, shortest time.Duration) time.Duration {
+	longest := 3 * shortest
+	spread := float64(longest - shortest)
+	if at > 50*longest { // the sum below has converged
+		return time.Duration(spread / math.Log(3))
+	}
+	// The sample can be the first, the second and so on of its run.
+	expected := 0.0
+	for n := max(1, (at+longest-1)/longest); n <= at/shortest; n++ {
+		expected += 1 / (float64(n) * spread)
+	}
+	if expected == 0 { // the clock is a little behind
+		return time.Duration(spread)
+	}
+	return time.Duration(1 / expected)
+}
+
+// startStopped starts the command and stops it before its first instruction.
+// The calling goroutine must be locked to its thread, because only that thread
+// can let the program go on.
+func startStopped(cmd *exec.Cmd) error {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
-	cmd.SysProcAttr.Ptrace = true // stops it before it runs
+	cmd.SysProcAttr.Ptrace = true
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return err
 	}
-	pid := cmd.Process.Pid
 	var status syscall.WaitStatus
-	_, err := syscall.Wait4(pid, &status, 0, nil)
+	_, err := syscall.Wait4(cmd.Process.Pid, &status, 0, nil)
 	if err == nil && !status.Stopped() {
 		err = errors.New("the program ended before it began")
 	}
-	s := &sampler{}
-	if err == nil {
-		err = s.open(pid)
+	if err != nil {
+		killStopped(cmd)
 	}
+	return err
+}
+
+func killStopped(cmd *exec.Cmd) {
+	syscall.Kill(cmd.Process.Pid, syscall.SIGKILL)
+	cmd.Wait()
+}
+
+// startSampled starts the command and samples it from its first instruction.
+// shortest is for repeated runs, see sampler, or 0.
+func startSampled(cmd *exec.Cmd, shortest time.Duration) (*sampler, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := startStopped(cmd); err != nil {
+		return nil, err
+	}
+	s := &sampler{shortest: shortest}
+	err := s.open(cmd.Process.Pid)
 	if err == nil {
-		err = syscall.PtraceDetach(pid)
+		err = syscall.PtraceDetach(cmd.Process.Pid)
 	}
 	if err != nil {
 		s.close()
-		syscall.Kill(pid, syscall.SIGKILL)
-		cmd.Wait()
+		killStopped(cmd)
 		return nil, err
 	}
 	return s, nil
+}
+
+// fixAddresses makes the programs that this thread starts have the same
+// addresses in every run, until restore is called.
+func fixAddresses() (restore func(), err error) {
+	const noRandomize = 0x0040000
+	old, _, errno := syscall.Syscall(syscall.SYS_PERSONALITY, 0xffffffff, 0, 0) // only asks
+	if errno == 0 {
+		_, _, errno = syscall.Syscall(syscall.SYS_PERSONALITY, old|noRandomize, 0, 0)
+	}
+	if errno != 0 {
+		return nil, fmt.Errorf("the kernel can't give every run the same addresses: %w", errno)
+	}
+	return func() { syscall.Syscall(syscall.SYS_PERSONALITY, old, 0, 0) }, nil
+}
+
+// runUntilExit runs the command and calls atExit when it is about to end, with
+// all its libraries still loaded. The calling goroutine must be locked to its
+// thread.
+func runUntilExit(cmd *exec.Cmd, atExit func(pid int)) error {
+	if err := startStopped(cmd); err != nil {
+		return err
+	}
+	pid := cmd.Process.Pid
+	const traceExit = 6 // PTRACE_EVENT_EXIT
+	err := syscall.PtraceSetOptions(pid, 1<<traceExit)
+	for signal := 0; err == nil; {
+		if err = syscall.PtraceCont(pid, signal); err != nil {
+			break
+		}
+		var status syscall.WaitStatus
+		if _, err = syscall.Wait4(pid, &status, 0, nil); err != nil || !status.Stopped() {
+			break // killed
+		}
+		signal = int(status.StopSignal())
+		if int(status)>>16 == traceExit {
+			atExit(pid)
+			err = syscall.PtraceDetach(pid)
+			break
+		}
+	}
+	if err != nil {
+		syscall.Kill(pid, syscall.SIGKILL)
+	}
+	cmd.Wait()
+	return err
 }
 
 func (s *sampler) open(pid int) error {
@@ -88,12 +177,17 @@ func (s *sampler) open(pid int) error {
 	little := binary.LittleEndian
 	little.PutUint32(attributes[0:], 1) // PERF_TYPE_SOFTWARE
 	little.PutUint32(attributes[4:], uint32(len(attributes)))
-	little.PutUint64(attributes[8:], 1) // PERF_COUNT_SW_TASK_CLOCK
-	little.PutUint64(attributes[16:], uint64(samplePeriod))
+	little.PutUint64(attributes[8:], 1)                // PERF_COUNT_SW_TASK_CLOCK
 	little.PutUint64(attributes[24:], 1<<12|1<<13)     // PERF_SAMPLE_REGS_USER and STACK_USER
 	little.PutUint64(attributes[40:], 1<<1|1<<5|1<<35) // inherit, exclude_kernel, inherit_thread: all threads, no child processes
 	little.PutUint64(attributes[80:], perfRegisterMask)
 	little.PutUint32(attributes[88:], stackSize)
+	little.PutUint64(attributes[16:], uint64(samplePeriod))
+	if s.shortest > 0 {
+		// Also PERF_SAMPLE_READ, for the clock, which needs PERF_SAMPLE_TID
+		little.PutUint64(attributes[24:], 1<<1|1<<4|1<<12|1<<13)
+		little.PutUint32(attributes[88:], stackSize/2) // as there are more samples
+	}
 	online, err := os.ReadFile("/sys/devices/system/cpu/online")
 	if err != nil {
 		return err
@@ -109,10 +203,15 @@ func (s *sampler) open(pid int) error {
 			return err
 		}
 		for cpu := first; cpu <= last; cpu++ {
+			if s.shortest > 0 {
+				little.PutUint64(attributes[16:], uint64(s.shortest)+rand.Uint64N(2*uint64(s.shortest)))
+			}
 			fd, _, errno := syscall.Syscall6(syscall.SYS_PERF_EVENT_OPEN, uintptr(unsafe.Pointer(&attributes[0])),
 				uintptr(pid), uintptr(cpu), ^uintptr(0), 8 /* close on exec */, 0)
 			if errno == syscall.EACCES || errno == syscall.EPERM {
 				return errors.New("the kernel doesn't allow profiling. It needs /proc/sys/kernel/perf_event_paranoid to be 2 or lower")
+			} else if errno == syscall.EINVAL && s.shortest > 0 {
+				return errors.New("repeating needs Linux 6.12 or later")
 			} else if errno != 0 {
 				return fmt.Errorf("the kernel can't profile: %w", errno)
 			}
@@ -160,6 +259,11 @@ func (s *sampler) read(each func(*sample)) {
 			case 2: // PERF_RECORD_LOST: id, count
 				s.lost += binary.LittleEndian.Uint64(body[8:])
 			case 9: // PERF_RECORD_SAMPLE
+				one.time = samplePeriod
+				if s.shortest > 0 {
+					one.time = weight(time.Duration(binary.LittleEndian.Uint64(body[8:])), s.shortest)
+					body = body[16:]
+				}
 				if one.parse(body) {
 					each(&one)
 				}

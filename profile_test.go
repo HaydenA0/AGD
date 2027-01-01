@@ -193,7 +193,7 @@ func TestProfileFailures(t *testing.T) {
 	if err := dbg.startProfile("", &targets[0], nil); err != nil {
 		t.Fatal(err)
 	}
-	if state := waitFor(t, dbg, "idle"); !strings.HasPrefix(state.Message, "Exited with code 3. Ran ") || !strings.HasSuffix(state.Message, "too short to measure") {
+	if state := waitFor(t, dbg, "idle"); !strings.HasPrefix(state.Message, "Exited with code 3. Ran ") || state.CanRepeat {
 		t.Errorf("short: %q", state.Message)
 	}
 	if err := os.WriteFile(filepath.Join(dbg.folder, "src", "main.rs"), []byte("fn main() { x }"), 0o644); err != nil {
@@ -207,5 +207,142 @@ func TestProfileFailures(t *testing.T) {
 	}
 	if err := dbg.startProfile("missing", nil, nil); err == nil {
 		t.Error("a missing program gave no error")
+	}
+}
+
+// The weights must make up for the moments that random periods reach more often.
+func TestSampleWeight(t *testing.T) {
+	const shortest = 100 * time.Microsecond
+	const end = 3 * time.Millisecond
+	var parts [10]time.Duration
+	const runs = 200_000
+	for run := range runs {
+		period := shortest + 2*shortest*time.Duration(run)/runs
+		for at := period; at < end; at += period {
+			parts[at*10/end] += weight(at, shortest)
+		}
+	}
+	for i, sum := range parts {
+		want := end / 10
+		if i == 0 {
+			want -= shortest // before the first possible sample
+		}
+		if got := sum / runs; got < want*97/100 || got > want*103/100 {
+			t.Errorf("part %d: %v, want %v", i, got, want)
+		}
+	}
+}
+
+// Many runs of a program of about 1 ms. Its functions take far less time than
+// passes between two samples.
+func TestRepeatProfile(t *testing.T) {
+	dbg := build(t, "main.c", `#include <stdio.h>
+#include <stdlib.h>
+volatile unsigned long sink;
+__attribute__((noinline)) void spin(int n) {
+  for (int i = 0; i < n; i++)
+    sink += i;
+}
+__attribute__((noinline)) void a(void) { spin(10000); sink++; }
+__attribute__((noinline)) void b(void) { spin(10000); sink++; }
+__attribute__((noinline)) void c(void) { spin(20000); sink++; }
+__attribute__((noinline)) void d(void) { spin(40000); sink++; }
+int main(void) {
+  char line[20];
+  if (!fgets(line, sizeof line, stdin)) return 9;
+  FILE *log = fopen("runs", "a");
+  fputs(line, log);
+  fclose(log);
+  a();
+  b();
+  c();
+  d();
+  return 0;
+}
+`, "gcc", "-g", "-O1", "-fomit-frame-pointer")
+	if err := dbg.repeatProfile(); err == nil {
+		t.Error("repeating nothing gave no error")
+	}
+	if err := dbg.startProfile("prog", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for !dbg.snapshot().WaitingInput {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := dbg.input("x", false); err != nil {
+		t.Fatal(err)
+	}
+	if state := waitFor(t, dbg, "idle"); !state.CanRepeat {
+		t.Fatalf("%+v", state)
+	}
+	if err := dbg.repeatProfile(); err != nil {
+		t.Fatal(err)
+	}
+	state := waitFor(t, dbg, "idle")
+	var runs int
+	if _, err := fmt.Sscanf(state.Message, "Average of %d runs:", &runs); err != nil || runs < 50 {
+		t.Errorf("%q", state.Message)
+	}
+	// Every run got the input. Two more were not measured.
+	log, _ := os.ReadFile(filepath.Join(dbg.folder, "runs"))
+	if string(log) != strings.Repeat("x\n", runs+2) {
+		t.Errorf("%d runs, but the program ran %d times", runs, len(log)/2)
+	}
+	root, _ := os.OpenRoot(dbg.folder)
+	defer root.Close()
+	p := dbg.profileOf(root, "main.c")
+	checkTimes(t, "function", p.Functions, map[int]float64{4: 98, 8: 12, 9: 12, 10: 25, 11: 49, 12: 100})
+	if d, a := timeOf(p.Functions, 11), timeOf(p.Functions, 8); d < 3*a || d > 5*a {
+		t.Errorf("d takes %.0f%% and a %.0f%%, want 4 times as much", d, a)
+	}
+	main := p.Functions[len(p.Functions)-1]
+	if main.Ms < 0.02 || main.Ms > 2 || !p.Average {
+		t.Errorf("main takes %v ms", main.Ms)
+	}
+	t.Logf("%s %+v", state.Message, p.Functions)
+}
+
+// The program's own code takes a few nanoseconds here. And a run that fails
+// ends the repeating.
+func TestRepeatLimits(t *testing.T) {
+	dbg := build(t, "main.c", `#include <unistd.h>
+volatile int sink;
+int main(void) {
+  for (int i = 0; i < 30; i++) sink++;
+  return access("stop", F_OK) == 0;
+}
+`, "gcc", "-g", "-O1")
+	if err := dbg.startProfile("prog", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if state := waitFor(t, dbg, "idle"); !state.CanRepeat {
+		t.Fatalf("%+v", state)
+	}
+	if err := dbg.repeatProfile(); err != nil {
+		t.Fatal(err)
+	}
+	state := waitFor(t, dbg, "idle")
+	t.Log(state.Message)
+	if !strings.Contains(state.Message, "never took long enough") && !strings.Contains(state.Message, "the times are rough") {
+		t.Errorf("%q", state.Message)
+	}
+	if err := dbg.repeatProfile(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if err := os.WriteFile(filepath.Join(dbg.folder, "stop"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if state := waitFor(t, dbg, "idle"); !strings.HasPrefix(state.Message, "Stopped repeating, because run ") || !strings.HasSuffix(state.Message, "exited with code 1") {
+		t.Errorf("%q", state.Message)
+	}
+	os.Remove(filepath.Join(dbg.folder, "stop"))
+	if err := dbg.repeatProfile(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	dbg.stop()
+	if state := dbg.snapshot(); state.Status != "idle" || state.Message != "Stopped" {
+		t.Errorf("%+v", state)
 	}
 }

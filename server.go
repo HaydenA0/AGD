@@ -101,6 +101,11 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 			fail(w, err)
 		}
 	})
+	mux.HandleFunc("POST /api/profile/repeat", func(w http.ResponseWriter, r *http.Request) {
+		if err := dbg.repeatProfile(); err != nil {
+			fail(w, err)
+		}
+	})
 	mux.HandleFunc("GET /api/profile", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(dbg.profileOf(root, queryPath(r)))

@@ -35,7 +35,8 @@ type debugState struct {
 	WaitingInput bool   `json:"waitingInput"` // the program is reading stdin
 	Language     string `json:"language"`     // of the last program, or a guess from the folder
 
-	Profiles int `json:"profiles"` // how many there were, so a higher number means a new one
+	CanRepeat bool `json:"canRepeat"` // the last profile was too short, but repeating can help
+	Profiles  int  `json:"profiles"`  // how many there were, so a higher number means a new one
 
 	// Set while stopped. Path, Line, Function, Depth and Scopes belong to the
 	// call on screen, which is one of Calls.
@@ -83,9 +84,10 @@ type debugger struct {
 	mu       sync.Mutex
 	state    debugState
 	session  *session
-	build    *building // before the session of a cargo target
-	profile  *profile  // the last one, or nil
-	profiles int       // how many there were
+	build    *building    // before the session of a cargo target
+	profile  *profile     // the last one, or nil
+	again    *profiledRun // the last profile, if it was too short
+	profiles int          // how many there were
 	watchers map[chan struct{}]bool
 }
 

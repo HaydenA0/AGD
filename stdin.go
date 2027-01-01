@@ -65,6 +65,9 @@ func (d *debugger) input(line string, end bool) error {
 	s, b := d.session, d.build
 	if b != nil && b.stdin != nil {
 		stdin := b.stdin
+		if !end {
+			b.typed += line + "\n"
+		}
 		d.mu.Unlock()
 		return inputToProfiled(stdin, line, end)
 	}

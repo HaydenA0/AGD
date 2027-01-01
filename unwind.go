@@ -25,6 +25,7 @@ type unwinder struct {
 	modules  []module // the program and its libraries, by address
 	known    map[string]*unwindTable
 	readMaps time.Time
+	complete bool   // modules has all there are
 	page     []byte // the last one read from memory
 	pageAt   uint64
 }
@@ -57,15 +58,24 @@ type unwindCommon struct {
 	instructions []byte
 }
 
-func newUnwinder(pid int) (*unwinder, error) {
+func newUnwinder() *unwinder { return &unwinder{known: map[string]*unwindTable{}} }
+
+// attach makes the unwinder read from the program with this id.
+func (u *unwinder) attach(pid int) error {
+	u.close()
 	memory, err := os.Open(fmt.Sprintf("/proc/%d/mem", pid))
-	if err != nil {
-		return nil, err
+	if err == nil {
+		u.pid, u.memory = pid, memory
 	}
-	return &unwinder{pid: pid, memory: memory, known: map[string]*unwindTable{}}, nil
+	return err
 }
 
-func (u *unwinder) close() { u.memory.Close() }
+func (u *unwinder) close() {
+	if u.memory != nil {
+		u.memory.Close()
+		u.memory = nil
+	}
+}
 
 // find returns the module at an address, or nil.
 func (u *unwinder) find(address uint64) *module {
@@ -83,7 +93,7 @@ func (u *unwinder) find(address uint64) *module {
 	}
 	m := search()
 	// A library may have been loaded since. Garbage must not cause this often.
-	if m == nil && time.Since(u.readMaps) > 20*time.Millisecond {
+	if m == nil && !u.complete && time.Since(u.readMaps) > 20*time.Millisecond {
 		u.load()
 		m = search()
 	}
@@ -156,6 +166,9 @@ func (u *unwinder) word(s *sample, address uint64) (uint64, bool) {
 		u.pageAt = 0
 		if u.page == nil {
 			u.page = make([]byte, 4096)
+		}
+		if u.memory == nil {
+			return 0, false
 		}
 		if _, err := u.memory.ReadAt(u.page, int64(page)); err != nil {
 			return 0, false

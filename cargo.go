@@ -34,6 +34,7 @@ type building struct {
 	cancel context.CancelFunc
 	done   chan struct{}  // closed when the program runs, the build has failed or the profile is there
 	stdin  io.WriteCloser // of the program that is being profiled
+	typed  string         // what went into stdin
 }
 
 func cargo(ctx context.Context, folder string, args ...string) *exec.Cmd {

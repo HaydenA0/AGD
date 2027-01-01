@@ -59,6 +59,7 @@ async function startDebugUI(editor) {
   const decorations = editor.createDecorationsCollection();
   const times = editor.createDecorationsCollection(); // of the profile
   const profileButton = document.getElementById("profile");
+  const repeatButton = document.getElementById("repeat");
   let profiles = null; // state.profiles of the one on screen
 
   function modelPath() {
@@ -85,8 +86,11 @@ async function startDebugUI(editor) {
     continueButton.textContent = skipTarget ? `Skip to line ${skipTarget.line}` : "Continue";
   }
 
-  function formatTime({ ms, percent }) {
-    const time = ms >= 10000 ? `${(ms / 1000).toFixed(1)} s` : ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
+  // Only the average of many runs is exact enough for microseconds.
+  function formatTime({ ms, percent }, average) {
+    const us = ms * 1000;
+    const time = ms >= 10000 ? `${(ms / 1000).toFixed(1)} s` : ms >= 1000 ? `${(ms / 1000).toFixed(2)} s`
+      : ms >= 10 || !average ? `${Math.round(ms)} ms` : us >= 10 ? `${Math.round(us)} µs` : us >= 0.1 ? `${us.toFixed(1)} µs` : "<0.1 µs";
     return `${time} (${percent < 1 ? "<1" : Math.round(percent)}%)`;
   }
 
@@ -102,7 +106,7 @@ async function startDebugUI(editor) {
       return; // the connection's own message says what is wrong
     }
     if (editor.getModel() !== model) return; // another file was opened meanwhile
-    const { functions, lines, hottest, changed } = profile;
+    const { functions, lines, hottest, changed, average } = profile;
     times.set(model ? [...functions, ...lines].filter((t) => t.line <= model.getLineCount()).map((t) => {
       const column = model.getLineMaxColumn(t.line);
       const heat = t.percent >= 50 ? " hot" : t.percent >= 10 ? " warm" : "";
@@ -111,7 +115,7 @@ async function startDebugUI(editor) {
         options: {
           showIfCollapsed: true,
           // Lines don't break at these spaces.
-          after: { content: `    ${formatTime(t)}`.replaceAll(" ", "\u00a0"), inlineClassName: `time${heat}`, cursorStops: monaco.editor.InjectedTextCursorStops.None },
+          after: { content: `    ${formatTime(t, average)}`.replaceAll(" ", "\u00a0"), inlineClassName: `time${heat}`, cursorStops: monaco.editor.InjectedTextCursorStops.None },
         },
       };
     }) : []);
@@ -301,6 +305,8 @@ async function startDebugUI(editor) {
     state = next;
     showLanguage();
     runButton.disabled = profileButton.disabled = state.status !== "idle";
+    repeatButton.hidden = !state.canRepeat;
+    repeatButton.disabled = false;
     trackBox.disabled = state.status !== "idle";
     stopButton.disabled = state.status === "idle";
     for (const button of resumeButtons) button.disabled = state.status !== "stopped";
@@ -401,6 +407,17 @@ async function startDebugUI(editor) {
     } catch (err) {
       statusText.textContent = statusText.title = err.message;
       runButton.disabled = profileButton.disabled = state.status !== "idle";
+    }
+  };
+
+  repeatButton.onclick = async () => {
+    repeatButton.disabled = true;
+    try {
+      const response = await fetch("/api/profile/repeat", { method: "POST" });
+      if (!response.ok) throw new Error(await response.text());
+    } catch (err) {
+      statusText.textContent = statusText.title = err.message;
+      repeatButton.disabled = false;
     }
   };
 
