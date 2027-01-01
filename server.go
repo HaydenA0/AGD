@@ -5,13 +5,16 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
 
 //go:embed all:web
@@ -29,9 +32,9 @@ type listing struct {
 	Entries []entry `json:"entries"`
 }
 
-// newHandler serves the frontend and read-only access to the files in root.
-// os.Root refuses paths and symlinks that lead outside it.
-func newHandler(root *os.Root, folder, addr string) http.Handler {
+// newHandler serves the frontend, read-only access to the files in root, and
+// the debugger. os.Root refuses paths and symlinks that lead outside it.
+func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler {
 	web, err := fs.Sub(webFiles, "web")
 	if err != nil {
 		panic(err)
@@ -57,7 +60,43 @@ func newHandler(root *os.Root, folder, addr string) http.Handler {
 		w.Write(data)
 	})
 
-	// Checking Host stops a website from reading files through DNS rebinding.
+	mux.HandleFunc("POST /api/debug/start", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Program     string           `json:"program"`
+			Breakpoints map[string][]int `json:"breakpoints"`
+		}
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		if err == nil {
+			err = dbg.start(body.Program, body.Breakpoints)
+		}
+		if err != nil {
+			fail(w, err)
+		}
+	})
+	mux.HandleFunc("POST /api/debug/stop", func(w http.ResponseWriter, r *http.Request) {
+		dbg.stop()
+	})
+	mux.HandleFunc("GET /api/debug/variables", func(w http.ResponseWriter, r *http.Request) {
+		ref, err := strconv.Atoi(r.URL.Query().Get("ref"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		variables, err := dbg.variables(ref)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(variables)
+	})
+	mux.HandleFunc("GET /api/debug/events", func(w http.ResponseWriter, r *http.Request) {
+		streamState(w, r, dbg)
+	})
+
+	// Checking Host stops a website from reading files through DNS rebinding,
+	// and the cross-origin check stops one from starting programs.
+	protected := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != addr {
 			http.Error(w, "unexpected Host header", http.StatusForbidden)
@@ -65,8 +104,33 @@ func newHandler(root *os.Root, folder, addr string) http.Handler {
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-cache")
-		mux.ServeHTTP(w, r)
+		protected.ServeHTTP(w, r)
 	})
+}
+
+// streamState sends the debug state as server-sent events: once on connecting,
+// then after every change.
+func streamState(w http.ResponseWriter, r *http.Request, dbg *debugger) {
+	changed, cancel := dbg.watch()
+	defer cancel()
+	w.Header().Set("Content-Type", "text/event-stream")
+	for {
+		data, err := json.Marshal(dbg.snapshot())
+		if err != nil {
+			return
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+			return
+		}
+		http.NewResponseController(w).Flush()
+		// Limits the update rate for programs that print a lot.
+		time.Sleep(30 * time.Millisecond)
+		select {
+		case <-changed:
+		case <-r.Context().Done():
+			return
+		}
+	}
 }
 
 func queryPath(r *http.Request) string {

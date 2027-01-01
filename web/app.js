@@ -103,8 +103,10 @@ require(["vs/editor/editor.main"], () => {
     theme: "vs-dark",
     readOnly: true,
     automaticLayout: true,
+    glyphMargin: true,
     renderValidationDecorations: "off",
   });
   window.addEventListener("hashchange", () => openCurrent(editor));
   openCurrent(editor);
+  startDebugUI(editor);
 }, (err) => showPath(`Could not load Monaco: ${err.message ?? err}`, true));

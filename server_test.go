@@ -31,7 +31,9 @@ func TestServer(t *testing.T) {
 	root, err := os.OpenRoot(folder)
 	must(err)
 	defer root.Close()
-	handler := newHandler(root, "project", testAddr)
+	dbg, err := newDebugger(folder, "codelldb")
+	must(err)
+	handler := newHandler(root, dbg, "project", testAddr)
 
 	tests := []struct {
 		name, host, url string
@@ -65,5 +67,26 @@ func TestServer(t *testing.T) {
 				t.Errorf("body %.300q does not contain %q", rec.Body, tt.body)
 			}
 		})
+	}
+}
+
+func TestStartRejectsOtherSites(t *testing.T) {
+	folder := t.TempDir()
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	dbg, err := newDebugger(folder, "codelldb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "/api/debug/start", strings.NewReader(`{"program":"/bin/true"}`))
+	req.Host = testAddr
+	req.Header.Set("Origin", "https://evil.example")
+	rec := httptest.NewRecorder()
+	newHandler(root, dbg, "project", testAddr).ServeHTTP(rec, req)
+	if rec.Code != 403 {
+		t.Errorf("status %d, want 403", rec.Code)
 	}
 }

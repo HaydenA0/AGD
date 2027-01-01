@@ -1,0 +1,371 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+const maxOutput = 64 << 10
+
+var (
+	errBusy       = errors.New("a program is already being debugged")
+	errNotStopped = errors.New("the program is not stopped")
+)
+
+// debugState is everything the frontend shows about the debug session.
+type debugState struct {
+	Status  string  `json:"status"` // idle, running or stopped
+	Message string  `json:"message"`
+	Path    string  `json:"path"` // stopped location, empty if it is outside the folder
+	Line    int     `json:"line"`
+	Scopes  []scope `json:"scopes"`
+	Output  string  `json:"output"`
+}
+
+type scope struct {
+	Name string `json:"name"`
+	Ref  int    `json:"variablesReference"`
+}
+
+type variable struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	Type  string `json:"type"`
+	Ref   int    `json:"variablesReference"` // not 0 if it has children
+}
+
+// debugger runs at most one debug session at a time.
+type debugger struct {
+	folder  string // absolute, without symlinks, to match paths in debug info
+	command string // the debug adapter
+
+	mu       sync.Mutex
+	state    debugState
+	session  *session
+	watchers map[chan struct{}]bool
+}
+
+type session struct {
+	adapter     *adapter
+	initialized chan struct{} // the adapter is ready for breakpoints
+	events      chan dapMessage
+	stop        chan struct{} // closed to ask the session to end
+	stopOnce    sync.Once
+	done        chan struct{} // closed when the session has ended
+}
+
+func newDebugger(folder, command string) (*debugger, error) {
+	folder, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		return nil, err
+	}
+	return &debugger{
+		folder:   folder,
+		command:  command,
+		state:    debugState{Status: "idle"},
+		watchers: map[chan struct{}]bool{},
+	}, nil
+}
+
+// watch returns a channel that receives a value after the state has changed.
+func (d *debugger) watch() (changed chan struct{}, cancel func()) {
+	changed = make(chan struct{}, 1)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.watchers[changed] = true
+	return changed, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		delete(d.watchers, changed)
+	}
+}
+
+func (d *debugger) snapshot() debugState {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.state
+}
+
+func (d *debugger) update(change func(*debugState)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	change(&d.state)
+	for changed := range d.watchers {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (d *debugger) print(text string) {
+	d.update(func(s *debugState) {
+		s.Output += text
+		if extra := len(s.Output) - maxOutput; extra > 0 {
+			s.Output = s.Output[extra:]
+		}
+	})
+}
+
+// start launches program with breakpoints given as path -> line numbers.
+// Relative paths are relative to the folder.
+func (d *debugger) start(program string, breakpoints map[string][]int) error {
+	if program == "" {
+		return errors.New("enter the path of a compiled program first")
+	}
+	if !filepath.IsAbs(program) {
+		program = filepath.Join(d.folder, program)
+	}
+	if _, err := exec.LookPath(program); err != nil {
+		return err
+	}
+
+	s := &session{
+		initialized: make(chan struct{}, 1),
+		events:      make(chan dapMessage, 64),
+		stop:        make(chan struct{}),
+		done:        make(chan struct{}),
+	}
+	d.mu.Lock()
+	if d.session != nil {
+		d.mu.Unlock()
+		return errBusy
+	}
+	adapter, err := startAdapter(d.command, func(msg dapMessage) { d.handleEvent(s, msg) })
+	if err != nil {
+		d.mu.Unlock()
+		return fmt.Errorf("could not start the debug adapter: %w", err)
+	}
+	s.adapter = adapter
+	d.session = s
+	d.mu.Unlock()
+
+	d.update(func(st *debugState) { *st = debugState{Status: "running", Message: "Running"} })
+	go func() {
+		message := d.run(s, program, breakpoints)
+		adapter.kill()
+		d.mu.Lock()
+		d.session = nil
+		d.mu.Unlock()
+		d.update(func(st *debugState) { *st = debugState{Status: "idle", Message: message, Output: st.Output} })
+		close(s.done)
+	}()
+	return nil
+}
+
+// stop ends the session, killing the program, and waits until it is gone.
+func (d *debugger) stop() {
+	d.mu.Lock()
+	s := d.session
+	d.mu.Unlock()
+	if s == nil {
+		return
+	}
+	s.stopOnce.Do(func() { close(s.stop) })
+	<-s.done
+}
+
+// handleEvent runs on the adapter's reading goroutine.
+func (d *debugger) handleEvent(s *session, msg dapMessage) {
+	switch msg.Event {
+	case "output":
+		var body struct{ Category, Output string }
+		// The other categories are the adapter's own messages.
+		if json.Unmarshal(msg.Body, &body) == nil && (body.Category == "stdout" || body.Category == "stderr") {
+			d.print(body.Output)
+		}
+	case "initialized":
+		select {
+		case s.initialized <- struct{}{}:
+		default:
+		}
+	case "stopped", "exited", "terminated":
+		select {
+		case s.events <- msg:
+		default: // never fills up: a session has only a few of these
+		}
+	}
+}
+
+// run drives a session to its end and returns the message to show for it.
+func (d *debugger) run(s *session, program string, breakpoints map[string][]int) string {
+	failed := make(chan error, 1)
+	go func() {
+		if err := d.launch(s, program, breakpoints); err != nil {
+			failed <- err
+		}
+	}()
+
+	message := "Program ended"
+	for {
+		select {
+		case <-s.stop:
+			d.disconnect(s)
+			return "Stopped"
+		case err := <-failed:
+			return "Could not run the program: " + err.Error()
+		case <-s.adapter.closed:
+			return errAdapterClosed.Error()
+		case msg := <-s.events:
+			switch msg.Event {
+			case "stopped":
+				if err := d.showStop(s, msg.Body); err != nil {
+					d.disconnect(s)
+					return "Could not read the program's state: " + err.Error()
+				}
+			case "exited":
+				var body struct{ ExitCode int }
+				json.Unmarshal(msg.Body, &body)
+				message = fmt.Sprintf("Program exited with code %d", body.ExitCode)
+			case "terminated":
+				d.disconnect(s)
+				return message
+			}
+		}
+	}
+}
+
+// launch starts the program. The response to the launch request only comes
+// after configurationDone, which in turn needs the breakpoints to be set.
+func (d *debugger) launch(s *session, program string, breakpoints map[string][]int) error {
+	a := s.adapter
+	err := a.request("initialize", map[string]any{
+		"adapterID": "lldb", "pathFormat": "path",
+		"linesStartAt1": true, "columnsStartAt1": true,
+		"supportsVariableType": true,
+	}, nil)
+	if err != nil {
+		return err
+	}
+	launched, err := a.send("launch", map[string]any{
+		"program":  program,
+		"cwd":      d.folder,
+		"terminal": "console", // the program's output arrives as output events
+		// Loads the formatters for Rust types. C needs none.
+		"sourceLanguages": []string{"rust"},
+	})
+	if err != nil {
+		return err
+	}
+	select {
+	case <-s.initialized:
+	case msg := <-launched: // only a failure arrives this early
+		return errors.New(msg.Message)
+	case <-a.closed:
+		return errAdapterClosed
+	}
+
+	for path, lines := range breakpoints {
+		if err := d.setBreakpoints(a, path, lines); err != nil {
+			return err
+		}
+	}
+	if err := a.request("configurationDone", map[string]any{}, nil); err != nil {
+		return err
+	}
+	return a.wait(launched, nil)
+}
+
+func (d *debugger) setBreakpoints(a *adapter, path string, lines []int) error {
+	wanted := []map[string]int{}
+	for _, line := range lines {
+		wanted = append(wanted, map[string]int{"line": line})
+	}
+	var result struct {
+		Breakpoints []struct{ Verified bool }
+	}
+	err := a.request("setBreakpoints", map[string]any{
+		"source":      map[string]string{"path": filepath.Join(d.folder, path)},
+		"breakpoints": wanted,
+	}, &result)
+	if err != nil {
+		return err
+	}
+	for i, bp := range result.Breakpoints {
+		if !bp.Verified && i < len(lines) {
+			d.print(fmt.Sprintf("agd: no code found for the breakpoint at %s:%d (was the program built with -g?)\n", path, lines[i]))
+		}
+	}
+	return nil
+}
+
+// showStop publishes where the program stopped and its variable scopes.
+func (d *debugger) showStop(s *session, body json.RawMessage) error {
+	var event struct {
+		Reason, Description string
+		ThreadID            int
+	}
+	if err := json.Unmarshal(body, &event); err != nil {
+		return err
+	}
+	var trace struct {
+		StackFrames []struct {
+			ID, Line int
+			Source   struct{ Path string }
+		}
+	}
+	err := s.adapter.request("stackTrace", map[string]any{"threadId": event.ThreadID}, &trace)
+	if err != nil {
+		return err
+	}
+	if len(trace.StackFrames) == 0 {
+		return errors.New("empty call stack")
+	}
+
+	// After a crash or a panic the top frames are often library code, so show
+	// the innermost frame that belongs to the folder.
+	frame, path := trace.StackFrames[0], ""
+	for _, f := range trace.StackFrames {
+		rel, err := filepath.Rel(d.folder, f.Source.Path)
+		if f.Source.Path != "" && err == nil && filepath.IsLocal(rel) {
+			frame, path = f, rel
+			break
+		}
+	}
+	var result struct{ Scopes []scope }
+	if err := s.adapter.request("scopes", map[string]any{"frameId": frame.ID}, &result); err != nil {
+		return err
+	}
+
+	message := "Stopped: " + event.Reason
+	if event.Description != "" {
+		message = "Stopped: " + strings.TrimSpace(event.Description)
+	}
+	d.update(func(st *debugState) {
+		st.Status, st.Message = "stopped", message
+		st.Path, st.Line, st.Scopes = path, frame.Line, result.Scopes
+	})
+	return nil
+}
+
+// variables returns the children of a scope or of a variable.
+func (d *debugger) variables(ref int) ([]variable, error) {
+	d.mu.Lock()
+	s, status := d.session, d.state.Status
+	d.mu.Unlock()
+	if s == nil || status != "stopped" {
+		return nil, errNotStopped
+	}
+	result := struct{ Variables []variable }{[]variable{}}
+	err := s.adapter.request("variables", map[string]any{"variablesReference": ref}, &result)
+	return result.Variables, err
+}
+
+// disconnect has the adapter kill the program.
+func (d *debugger) disconnect(s *session) {
+	reply, err := s.adapter.send("disconnect", map[string]any{"terminateDebuggee": true})
+	if err != nil {
+		return
+	}
+	select {
+	case <-reply:
+	case <-s.adapter.closed:
+	case <-time.After(3 * time.Second):
+	}
+}

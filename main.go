@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"syscall"
 	"time"
@@ -53,6 +55,14 @@ func start(args []string) error {
 	}
 	defer root.Close()
 
+	dbg, err := newDebugger(folder, "codelldb")
+	if err != nil {
+		return err
+	}
+	if _, err := exec.LookPath("codelldb"); err != nil {
+		fmt.Fprintln(os.Stderr, "agd: codelldb is not on the PATH, so programs can't be debugged")
+	}
+
 	// Port 0 makes the kernel pick a free port. Loopback only: the server
 	// hands out source files.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -69,10 +79,22 @@ func start(args []string) error {
 	}
 
 	server := &http.Server{
-		Handler:           newHandler(root, filepath.Base(folder), listener.Addr().String()),
+		Handler:           newHandler(root, dbg, filepath.Base(folder), listener.Addr().String()),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	return server.Serve(listener)
+
+	// Stop the debugged program before exiting, so it isn't left running.
+	interrupted, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer cancel()
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	select {
+	case err = <-served:
+	case <-interrupted.Done():
+		err = nil
+	}
+	dbg.stop()
+	return err
 }
 
 // openFirefox runs Firefox in its own session, so Ctrl+C on agd doesn't also

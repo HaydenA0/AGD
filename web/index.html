@@ -12,10 +12,23 @@
     <div id="tree"></div>
   </nav>
   <main>
+    <form id="toolbar">
+      <input id="program" aria-label="Program to debug" placeholder="Program to debug, e.g. target/debug/app" spellcheck="false" autocomplete="off">
+      <button id="run">Run</button>
+      <button id="stop" type="button" disabled>Stop</button>
+      <span id="status"></span>
+    </form>
     <div id="path"></div>
     <div id="editor"></div>
   </main>
+  <aside>
+    <h2>Variables</h2>
+    <div id="variables"></div>
+    <h2>Output</h2>
+    <pre id="output"></pre>
+  </aside>
   <script src="monaco/loader.js"></script>
   <script src="app.js"></script>
+  <script src="debug.js"></script>
 </body>
 </html>
