@@ -62,7 +62,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #divider:hover { background: #007acc; }
 
 aside {
-  width: 320px;
+  width: 420px;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -73,14 +73,62 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 #output { flex: 1; overflow: auto; margin: 0; padding: 0 12px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 #variables, #output { font-family: monospace; }
-#variables summary, #variables .leaf { padding: 2px 8px; white-space: pre; }
-#variables summary { cursor: pointer; }
-#variables .leaf { padding-left: 22px; }
-#variables details > div { padding-left: 12px; }
-#variables.stale { opacity: 0.5; }
-#variables .name { color: #9cdcfe; }
-#variables .count { display: block; padding: 2px 22px; }
-#variables .count input { width: 60px; border: 0; background: #3c3c3c; color: inherit; font: inherit; }
+/* The delay keeps the table from flickering on a normal, quick step. */
+#variables { overflow-x: hidden; transition: opacity 0.2s; }
+#variables.running { opacity: 0.5; transition-delay: 0.4s; }
+
+#variables table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+#variables .name-column { width: 34%; }
+#variables .type-column { width: 20%; }
+#variables th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 4px 8px;
+  background: #333337;
+  color: #a0a0a0;
+  font: 12px system-ui, sans-serif;
+  text-align: left;
+}
+#variables td {
+  padding: 3px 8px;
+  border-bottom: 1px solid #333337;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#variables tr:hover td { background: #2a2d2e; }
+#variables .scope td { background: #2d2d30; }
+#variables .type { color: #808080; }
+#variables .error .value { color: #f48771; }
+
+#variables .name {
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 0;
+  background: none;
+  color: #9cdcfe;
+  font: inherit;
+  vertical-align: bottom;
+}
+#variables .name::before { content: ""; display: inline-block; width: 14px; }
+#variables .name[aria-expanded] { cursor: pointer; }
+#variables .name[aria-expanded="false"]::before { content: "▸"; }
+#variables .name[aria-expanded="true"]::before { content: "▾"; }
+#variables .scope .name { color: inherit; font-weight: 600; }
+#variables .count .name { color: #808080; }
+#variables input { width: 60px; border: 0; background: #3c3c3c; color: inherit; font: inherit; }
+
+/* A changed value goes on a second line if it doesn't fit next to the old one. */
+#variables .value { display: flex; flex-wrap: wrap; column-gap: 1ch; white-space: pre; }
+#variables .value span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+#variables .old { color: #b0b0b0; text-decoration: line-through; }
+#variables .changed .current::before { content: "→ "; }
+#variables .changed .current { color: #ffc34d; font-weight: 600; }
+#variables .added .current { color: #6fd08c; font-weight: 600; }
+#variables .leaving { opacity: 0; transition: opacity 0.4s; }
 
 /* Decorations inside Monaco. */
 .breakpoint { cursor: pointer; }

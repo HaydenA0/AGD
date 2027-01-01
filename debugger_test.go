@@ -245,8 +245,11 @@ func TestStepping(t *testing.T) {
 	}
 	waitFor(t, dbg, "stopped")
 	resumeTo(t, dbg, 8, "next", "", 0)
-	resumeTo(t, dbg, 9, "next", "", 0)
-	resumeTo(t, dbg, 3, "stepIn", "", 0)
+	outer := resumeTo(t, dbg, 9, "next", "", 0)
+	inner := resumeTo(t, dbg, 3, "stepIn", "", 0)
+	if outer.Function != "main" || inner.Function != "twice" || inner.Depth != outer.Depth+1 {
+		t.Errorf("stepped from %s (%d) into %s (%d)", outer.Function, outer.Depth, inner.Function, inner.Depth)
+	}
 	resumeTo(t, dbg, 4, "next", "", 0)
 	resumeTo(t, dbg, 9, "continue", "", 0) // the breakpoint, third time
 

@@ -25,13 +25,17 @@ var (
 
 // debugState is everything the frontend shows about the debug session.
 type debugState struct {
-	Status  string  `json:"status"` // idle, running or stopped
-	Message string  `json:"message"`
-	Path    string  `json:"path"` // stopped location, empty if it is outside the folder
-	Line    int     `json:"line"`
-	Stop    int     `json:"stop"` // counts the stops, to tell them apart
-	Scopes  []scope `json:"scopes"`
-	Output  string  `json:"output"`
+	Status  string `json:"status"` // idle, running or stopped
+	Message string `json:"message"`
+	Path    string `json:"path"` // stopped location, empty if it is outside the folder
+	Line    int    `json:"line"`
+	Stop    int    `json:"stop"` // counts the stops, to tell them apart
+	// Function and Depth, its position counted from the outermost call,
+	// identify the function call on screen.
+	Function string  `json:"function"`
+	Depth    int     `json:"depth"`
+	Scopes   []scope `json:"scopes"`
+	Output   string  `json:"output"`
 }
 
 type scope struct {
@@ -419,6 +423,7 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 	var trace struct {
 		StackFrames []struct {
 			ID, Line int
+			Name     string
 			Address  string `json:"instructionPointerReference"`
 			Source   struct{ Path string }
 		}
@@ -506,6 +511,7 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 		st.Stop++
 		st.Status, st.Message = "stopped", message
 		st.Path, st.Line, st.Scopes = path, frame.Line, result.Scopes
+		st.Function, st.Depth = frame.Name, len(trace.StackFrames)-depth
 	})
 	return nil
 }
