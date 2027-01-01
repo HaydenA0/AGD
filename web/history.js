@@ -84,7 +84,13 @@ function createHistory(jump) {
     const percent = c.change && c.before.ms ? c.after.ms >= 2 * c.before.ms ? ` (${number(Math.round(10 * c.after.ms / c.before.ms) / 10)}× as long)`
       : ` (${Math.abs(Math.round(100 * (c.after.ms / c.before.ms - 1)))}% ${c.change < 0 ? "less" : "more"})`
       : c.before.repeated !== c.after.repeated ? "" : c.before.samples && c.after.samples ? " (no clear change)" : "";
-    const wall = c.before.wallMs || c.after.wallMs ? [" · ", titled("wall time", WALL_TITLE), ` ${fromTo(wallTime(c.before), wallTime(c.after))}`] : [];
+    const wall = [];
+    if (c.before.wallMs || c.after.wallMs) {
+      const times = document.createElement("strong");
+      times.textContent = fromTo(wallTime(c.before), wallTime(c.after));
+      times.className = heat(c.wallChange);
+      wall.push(" · ", titled("wall time", WALL_TITLE), " ", times);
+    }
     summary.append("Whole program: ", titled("CPU time", CPU_TITLE), " ", total, percent, ...wall, counts);
     const parts = [summary];
     if (c.different.length) {
@@ -160,10 +166,12 @@ function createHistory(jump) {
     body.append(...runs.map((run) => {
       const bar = cell(time(run), `bar ${heat(run.change)}`);
       bar.style.setProperty("--part", `${run.ms ? 100 * run.ms / most(run.repeated) : 0}%`);
-      bar.title = run.change ? `Clearly ${run.change < 0 ? "faster" : "slower"} than the run before it` : "";
+      bar.title = run.change ? `Clearly ${run.change < 0 ? "less" : "more"} CPU time than the run before it` : "";
+      const wall = cell(wallTime(run), heat(run.wallChange));
+      wall.title = run.wallChange ? `Clearly ${run.wallChange < 0 ? "faster" : "slower"} than the run before it` : "";
       return row(
         choice(run, "before", before, (id) => { before = id; }), choice(run, "after", after, (id) => { after = id; }),
-        cell(when(run)), cell(run.version + (run.baseline ? " (baseline)" : "")), cell(run.repeated ? "average" : "single run"), bar, cell(wallTime(run)),
+        cell(when(run)), cell(run.version + (run.baseline ? " (baseline)" : "")), cell(run.repeated ? "average" : "single run"), bar, wall,
         cell(run.allocations ? number(run.allocations.count) : ""), cell(run.allocations ? formatBytes(run.allocations.bytes) : ""));
     }));
     runsTable.replaceChildren(head("Before", "After", "When", "Commit", "Measured", titled("CPU time", CPU_TITLE), titled("Wall time", WALL_TITLE), "Allocations", "Memory"), body);

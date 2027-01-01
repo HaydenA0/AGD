@@ -31,7 +31,8 @@ type runShort struct {
 	Samples     int          `json:"samples"`
 	Allocations *allocations `json:"allocations"`
 	Baseline    bool         `json:"baseline"`
-	Change      int          `json:"change"` // of the time, since the run before that was measured in the same way
+	Change      int          `json:"change"` // of the CPU time, since the run before that was measured in the same way
+	WallChange  int          `json:"wallChange"`
 }
 
 func (r *savedRun) short() runShort {
@@ -92,6 +93,7 @@ func savedBenchmarks(project string) ([]savedBenchmark, error) {
 			for _, before := range runs[i+1:] {
 				if before.Repeated == run.Repeated {
 					short.Change = clearChange(run.Ms, run.Samples, before.Ms, before.Samples, run.Repeated)
+					short.WallChange = clearWallChange(run, before)
 					break
 				}
 			}
@@ -104,11 +106,12 @@ func savedBenchmarks(project string) ([]savedBenchmark, error) {
 }
 
 type runComparison struct {
-	Before    runShort         `json:"before"`
-	After     runShort         `json:"after"`
-	Change    int              `json:"change"`
-	Different []string         `json:"different"` // what else was not the same
-	Functions []functionInBoth `json:"functions"` // the biggest differences first
+	Before     runShort         `json:"before"`
+	After      runShort         `json:"after"`
+	Change     int              `json:"change"`
+	WallChange int              `json:"wallChange"`
+	Different  []string         `json:"different"` // what else was not the same
+	Functions  []functionInBoth `json:"functions"` // the biggest differences first
 }
 
 type functionInBoth struct {
@@ -173,6 +176,7 @@ func compareRuns(project, key, before, after string) (*runComparison, error) {
 		c.Different = append(c.Different, "way of measuring, so the times can't be compared")
 	} else {
 		c.Change = clearChange(run.Ms, run.Samples, old.Ms, old.Samples, run.Repeated)
+		c.WallChange = clearWallChange(run, old)
 	}
 	paths := map[string]bool{}
 	for path := range old.Files {

@@ -103,6 +103,20 @@ func clearChange(ms float64, samples int, oldMs float64, oldSamples int, repeate
 	return 0
 }
 
+// clearWallChange compares how long two runs took from start to end. That is
+// measured exactly, so only the computer makes it different. It returns 0 if the
+// user typed something, as that has the time for typing.
+func clearWallChange(now, before *savedRun) int {
+	const exact = 1 << 30
+	switch {
+	case now.WallMs == 0 || before.WallMs == 0 || now.Repeated != before.Repeated || now.Input != "" || before.Input != "":
+		return 0
+	case !now.Repeated && math.Abs(now.WallMs-before.WallMs) < 2: // starting a program takes that long
+		return 0
+	}
+	return clearChange(now.WallMs, exact, before.WallMs, exact, now.Repeated)
+}
+
 // folder returns where the runs of the benchmark are.
 func (i *runInfo) folder(project string) (string, error) {
 	file, err := projectFile(project)
@@ -521,12 +535,20 @@ func (p *profile) summary(root *os.Root) string {
 	}
 	now, before := p.saved(root), p.base
 	var parts []string
+	ms := func(ms float64) string { return duration(time.Duration(ms * float64(time.Millisecond))) }
+	cpu := ""
+	if change := clearWallChange(now, before); change != 0 {
+		parts = append(parts, fmt.Sprintf("Wall time %s, was %s", ms(now.WallMs), ms(before.WallMs)))
+		cpu = "CPU time "
+	} else if p.threads && now.WallMs > 0 && before.WallMs > 0 && now.Repeated == before.Repeated {
+		parts = append(parts, fmt.Sprintf("Wall time %s, no clear change from %s", ms(now.WallMs), ms(before.WallMs)))
+		cpu = "CPU time "
+	}
 	if now.Repeated == before.Repeated && now.Samples+before.Samples > 0 {
-		ms := func(ms float64) string { return duration(time.Duration(ms * float64(time.Millisecond))) }
 		if clearChange(now.Ms, now.Samples, before.Ms, before.Samples, now.Repeated) != 0 {
-			parts = append(parts, fmt.Sprintf("%s, was %s", ms(now.Ms), ms(before.Ms)))
+			parts = append(parts, fmt.Sprintf("%s%s, was %s", cpu, ms(now.Ms), ms(before.Ms)))
 		} else {
-			parts = append(parts, fmt.Sprintf("%s, no clear change from %s", ms(now.Ms), ms(before.Ms)))
+			parts = append(parts, fmt.Sprintf("%s%s, no clear change from %s", cpu, ms(now.Ms), ms(before.Ms)))
 		}
 	}
 	if a, b := now.Allocations, before.Allocations; a != nil && b != nil && a.Count != b.Count {

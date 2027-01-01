@@ -294,11 +294,11 @@ func TestIterations(t *testing.T) {
 	save("2", info, 400, function("new", "n", 1, 1), function("same", "s", 290, 1), function("faster", "new", 100, 10))
 	save("3", runInfo{Target: "bin x  x", Name: "other"}, 10)
 	list, err := savedBenchmarks("/project")
-	if err != nil || len(list) != 2 || list[0].Label != "other (x)" || list[1].Label != "x 60" || len(list[1].Runs) != 2 || list[1].Runs[0].Change != -1 || list[1].Runs[1].Change != 0 {
+	if err != nil || len(list) != 2 || list[0].Label != "other (x)" || list[1].Label != "x 60" || len(list[1].Runs) != 2 || list[1].Runs[0].Change != -1 || list[1].Runs[0].WallChange != -1 || list[1].Runs[1].Change != 0 {
 		t.Fatalf("%+v, %v", list, err)
 	}
 	c, err := compareRuns("/project", list[1].Key, "1", "2")
-	if err != nil || c.Change != -1 || len(c.Different) != 0 || len(c.Functions) != 4 {
+	if err != nil || c.Change != -1 || c.WallChange != -1 || len(c.Different) != 0 || len(c.Functions) != 4 {
 		t.Fatalf("%+v, %v", c, err)
 	}
 	if list[1].Runs[0].WallMs != 200 || c.Before.WallMs != 500 || c.After.WallMs != 200 {
@@ -315,6 +315,29 @@ func TestIterations(t *testing.T) {
 	for _, names := range [][2]string{{"..", "1"}, {list[1].Key, "../" + list[1].Key + "/1"}, {list[1].Key, "9"}} {
 		if _, err := compareRuns("/project", names[0], names[1], "2"); err == nil {
 			t.Errorf("%v gave no error", names)
+		}
+	}
+}
+
+func TestClearWallChange(t *testing.T) {
+	run := func(wall float64, repeated bool, input string) *savedRun {
+		return &savedRun{WallMs: wall, Repeated: repeated, runInfo: runInfo{Input: input}}
+	}
+	for _, c := range []struct {
+		now, before *savedRun
+		want        int
+	}{
+		{run(73, false, ""), run(300, false, ""), -1},
+		{run(300, false, ""), run(73, false, ""), 1},
+		{run(73, false, ""), run(79, false, ""), 0},
+		{run(2, false, ""), run(1, false, ""), 0}, // too short to tell
+		{run(73, false, ""), run(0, false, ""), 0},
+		{run(73, false, ""), run(300, true, ""), 0},
+		{run(73, false, "ab"), run(300, false, "ab"), 0}, // has the time for typing
+		{run(0.5, true, ""), run(1, true, ""), -1},
+	} {
+		if got := clearWallChange(c.now, c.before); got != c.want {
+			t.Errorf("%v after %v ms is %d, want %d", c.now.WallMs, c.before.WallMs, got, c.want)
 		}
 	}
 }
