@@ -32,7 +32,7 @@ type allocationCounts struct {
 // countAllocations runs the program once more, with a library that counts every
 // allocation and its call stack. It is the same program that was timed, because
 // the compiler can leave out other allocations in another build.
-func (d *debugger) countAllocations(ctx context.Context, program string, how launchOptions, input string, ended syscall.WaitStatus) (*allocationCounts, error) {
+func (d *debugger) countAllocations(ctx context.Context, program string, how launchOptions, input string, ended syscall.WaitStatus, progress *progress) (*allocationCounts, error) {
 	library, err := buildLibrary("allocations", allocationsSource, "-lgcc_s")
 	if err != nil {
 		return nil, err
@@ -47,7 +47,7 @@ func (d *debugger) countAllocations(ctx context.Context, program string, how lau
 	u := newUnwinder()
 	defer u.close()
 	var stacks []allocatingStack
-	err = countingRun(ctx, cmd, ended, u, func() (err error) {
+	err = countingRun(ctx, cmd, ended, progress, u, func() (err error) {
 		stacks, err = readAllocations(u, library)
 		return err
 	})

@@ -50,7 +50,8 @@ type profile struct {
 	hottest   spotInFile
 	runs      int // the times are the average of this many
 	counts    runCounts
-	ms        float64 // of the whole program; of the folder's code if it is an average
+	ms        float64       // of the whole program; of the folder's code if it is an average
+	cpu       time.Duration // the whole run, if it is a single one
 	samples   int
 	message   string // about the run, without the comparison
 
@@ -68,6 +69,9 @@ type profile struct {
 type runCounts struct {
 	allocations *allocationCounts // nil until they are counted
 	code        *codeCounts       // the same
+
+	// How much slower the program was while counting, or 0
+	allocationSlowdown, callSlowdown float64
 }
 
 // profiledRun is a program that was profiled, to run it again.
@@ -194,19 +198,37 @@ func (d *debugger) addCounts(ctx context.Context, p *profile, t *target, program
 		d.update(func(*debugState) {})
 	}
 	counts, message := runCounts{}, ""
-	d.update(func(st *debugState) { st.Message = "Counting allocations in another run. Stop keeps the times" })
-	allocations, err := d.countAllocations(ctx, program, how, input, p.ended)
+	// The slowdown of another run only helps if there was enough time to tell.
+	const enough = 0.1
+	last := func(slowdown func(*savedRun) float64) float64 {
+		for _, run := range p.history {
+			if s := slowdown(run); s > 0 {
+				return s
+			}
+		}
+		return 0
+	}
+	slowdown := func(run *progress) float64 {
+		if run.timed < enough {
+			return 0
+		}
+		return run.took / run.timed
+	}
+	run := &progress{d: d, what: "Counting allocations", timed: p.cpu.Seconds(), slowdown: last(func(r *savedRun) float64 { return r.AllocationSlowdown })}
+	d.update(func(st *debugState) { st.Message = run.text(0) })
+	allocations, err := d.countAllocations(ctx, program, how, input, p.ended, run)
 	if err == nil {
-		counts.allocations = allocations
+		counts.allocations, counts.allocationSlowdown = allocations, slowdown(run)
 		show(counts)
 	} else if ctx.Err() == nil {
 		message = ". The allocations were not counted: " + err.Error()
 	}
 	if t != nil && ctx.Err() == nil {
-		d.update(func(st *debugState) { st.Message = "Counting calls in another run. Stop keeps the times" })
-		code, err := d.countCalls(ctx, *t, program, how, input, p.ended)
+		run := &progress{d: d, what: "Counting calls", timed: p.cpu.Seconds(), slowdown: last(func(r *savedRun) float64 { return r.CallSlowdown })}
+		d.update(func(st *debugState) { st.Message = "Building the program with counters. Stop keeps the times" })
+		code, err := d.countCalls(ctx, *t, program, how, input, p.ended, run)
 		if err == nil {
-			counts.code = code
+			counts.code, counts.callSlowdown = code, slowdown(run)
 			show(counts)
 		} else if ctx.Err() == nil {
 			message += ". The calls were not counted: " + err.Error()
@@ -220,11 +242,13 @@ func (d *debugger) addCounts(ctx context.Context, p *profile, t *target, program
 
 // countingRun runs the program to its end, and calls read just before that
 // with everything still in memory. The run has to end like the profiled one.
-func countingRun(ctx context.Context, cmd *exec.Cmd, ended syscall.WaitStatus, u *unwinder, read func() error) error {
+func countingRun(ctx context.Context, cmd *exec.Cmd, ended syscall.WaitStatus, progress *progress, u *unwinder, read func() error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	readErr := errors.New("the program ended too suddenly")
-	err := runUntilExit(ctx, cmd, func(pid int) {
+	done := make(chan struct{})
+	defer close(done)
+	err := runUntilExit(ctx, cmd, func(pid int) { go progress.watch(pid, done) }, func(pid int) {
 		if readErr = u.attach(pid); readErr == nil {
 			u.load()
 			readErr = read()
@@ -239,6 +263,7 @@ func countingRun(ctx context.Context, cmd *exec.Cmd, ended syscall.WaitStatus, u
 	if status.ExitStatus() != ended.ExitStatus() || status.Signaled() != ended.Signaled() {
 		return errors.New("that run ended differently: " + cmd.ProcessState.String())
 	}
+	progress.took = (cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()).Seconds()
 	return nil
 }
 
@@ -323,6 +348,7 @@ func (d *debugger) measure(ctx context.Context, b *building, program string, how
 	p.ms, p.samples = stacks.total.time.Seconds()*1000, stacks.total.samples
 	p.ended = usage.Sys().(syscall.WaitStatus)
 	cpu := usage.UserTime() + usage.SystemTime()
+	p.cpu = cpu
 	message = fmt.Sprintf("Ran %s, %s of it on the CPU", duration(max(wall, cpu)), duration(cpu))
 	// The kernel only estimates this part, which takes some time to get right.
 	if kernel := usage.SystemTime(); kernel > max(wall/20, 10*time.Millisecond) {
@@ -423,7 +449,7 @@ func (d *debugger) measureRepeated(ctx context.Context, again *profiledRun) (*pr
 	u := newUnwinder()
 	defer u.close()
 	cmd := command()
-	err = runUntilExit(ctx, cmd, func(pid int) {
+	err = runUntilExit(ctx, cmd, func(int) {}, func(pid int) {
 		if u.attach(pid) == nil {
 			u.load()
 		}

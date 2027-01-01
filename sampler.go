@@ -143,11 +143,12 @@ func fixAddresses() (restore func(), err error) {
 // runUntilExit runs the command and calls atExit when it is about to end, with
 // all its libraries still loaded. The calling goroutine must be locked to its
 // thread. Cancelling ctx kills the program.
-func runUntilExit(ctx context.Context, cmd *exec.Cmd, atExit func(pid int)) error {
+func runUntilExit(ctx context.Context, cmd *exec.Cmd, started, atExit func(pid int)) error {
 	if err := startStopped(cmd); err != nil {
 		return err
 	}
 	pid := cmd.Process.Pid
+	started(pid)
 	stop := context.AfterFunc(ctx, func() { syscall.Kill(-pid, syscall.SIGKILL) })
 	defer stop()
 	const traceExec, traceExit = 4, 6 // PTRACE_EVENT_EXEC and PTRACE_EVENT_EXIT

@@ -39,13 +39,18 @@ type runInfo struct {
 type savedRun struct {
 	ID string `json:"id"` // sorts by time
 	runInfo
-	Repeated    bool                 `json:"repeated"` // the times are an average of many runs
-	Exit        int                  `json:"exit"`
-	Ms          float64              `json:"ms"` // in the folder's code if repeated, otherwise all
-	Samples     int                  `json:"samples"`
-	Allocations *allocations         `json:"allocations"` // nil if unknown
-	HasCalls    bool                 `json:"hasCalls"`
-	Files       map[string]savedFile `json:"files"`
+	Repeated    bool         `json:"repeated"` // the times are an average of many runs
+	Exit        int          `json:"exit"`
+	Ms          float64      `json:"ms"` // in the folder's code if repeated, otherwise all
+	Samples     int          `json:"samples"`
+	Allocations *allocations `json:"allocations"` // nil if unknown
+	HasCalls    bool         `json:"hasCalls"`
+
+	// See runCounts.
+	AllocationSlowdown float64 `json:"allocationSlowdown"`
+	CallSlowdown       float64 `json:"callSlowdown"`
+
+	Files map[string]savedFile `json:"files"`
 }
 
 type savedFile struct {
@@ -273,6 +278,7 @@ func inputHash(input string) string {
 // saved returns the profile the way it is saved.
 func (p *profile) saved(root *os.Root) *savedRun {
 	run := &savedRun{ID: p.id, runInfo: *p.info, Repeated: p.runs > 1, Exit: p.ended.ExitStatus(), Ms: p.ms, Samples: p.samples,
+		AllocationSlowdown: p.counts.allocationSlowdown, CallSlowdown: p.counts.callSlowdown,
 		HasCalls: p.counts.code != nil, Files: map[string]savedFile{}}
 	paths := map[string]bool{}
 	for _, timings := range []map[string][]timing{p.functions, p.all} {

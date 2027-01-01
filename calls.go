@@ -57,7 +57,7 @@ type lineRuns struct {
 // countCalls builds the target with counters and runs it once, with the same
 // input as the profiled run and without its output. That run has to end like
 // the profiled one.
-func (d *debugger) countCalls(ctx context.Context, t target, program string, how launchOptions, input string, ended syscall.WaitStatus) (*codeCounts, error) {
+func (d *debugger) countCalls(ctx context.Context, t target, program string, how launchOptions, input string, ended syscall.WaitStatus, progress *progress) (*codeCounts, error) {
 	state, err := stateFolder()
 	if err != nil {
 		return nil, err
@@ -89,6 +89,7 @@ func (d *debugger) countCalls(ctx context.Context, t target, program string, how
 		}
 		return nil, fmt.Errorf("the build with counters failed: %w", err)
 	}
+	d.update(func(st *debugState) { st.Message = progress.text(0) })
 	table, err := readCounterTable(counted)
 	if err != nil {
 		return nil, err
@@ -100,7 +101,7 @@ func (d *debugger) countCalls(ctx context.Context, t target, program string, how
 	u := newUnwinder()
 	defer u.close()
 	counters := make([]byte, table.size)
-	err = countingRun(ctx, cmd, ended, u, func() error {
+	err = countingRun(ctx, cmd, ended, progress, u, func() error {
 		for _, m := range u.modules {
 			if m.path == counted {
 				_, err := u.memory.ReadAt(counters, int64(table.address+m.bias))
