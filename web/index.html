@@ -24,6 +24,9 @@
     <div id="info">
       <span id="path"></span>
       <span id="status"></span>
+      <label id="track-label" title="Records every malloc and free, to show freed memory, wrong frees and leaks. Applies to the next Run.">
+        <input id="track" type="checkbox"> Track memory
+      </label>
       <span id="views">
         <button type="button" aria-pressed="false" data-view="memory-view">Memory Map</button>
         <button type="button" aria-pressed="false" data-view="graph-view">Structures and links</button>

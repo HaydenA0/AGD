@@ -24,6 +24,9 @@ function startDebugUI(editor) {
   programInput.value = sessionStorage.getItem("program") ?? "";
   const lookup = createLookup(editor);
   const graph = createGraph(document.getElementById("graph-view"));
+  const trackBox = document.getElementById("track");
+  trackBox.checked = sessionStorage.getItem("trackMemory") === "true";
+  trackBox.onchange = () => sessionStorage.setItem("trackMemory", trackBox.checked);
   let state = { status: "idle" };
   let stop = 0; // the stop whose variables are on screen, 0 if none
   let depth = 0; // the call whose variables are on screen
@@ -140,6 +143,7 @@ function startDebugUI(editor) {
   function showState(next) {
     state = next;
     runButton.disabled = state.status !== "idle";
+    trackBox.disabled = state.status !== "idle";
     stopButton.disabled = state.status === "idle";
     for (const button of resumeButtons) button.disabled = state.status !== "stopped";
     showInput();
@@ -222,7 +226,7 @@ function startDebugUI(editor) {
     try {
       const response = await fetch("/api/debug/start", {
         method: "POST",
-        body: JSON.stringify({ program, breakpoints }),
+        body: JSON.stringify({ program, breakpoints, trackMemory: trackBox.checked }),
       });
       if (!response.ok) throw new Error(await response.text());
     } catch (err) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 )
 
@@ -21,6 +22,15 @@ func (d *debugger) graph(opened, closed []string) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	var result json.RawMessage
+	err = d.query(s, "agd_graph", map[string]any{
+		"opened": append([]string{}, opened...), "closed": append([]string{}, closed...),
+	}, &result)
+	return result, err
+}
+
+// query calls a function of graph.py and decodes what it returns into result.
+func (d *debugger) query(s *session, function string, options map[string]any, result any) error {
 	d.mu.Lock()
 	thread := s.thread
 	d.mu.Unlock()
@@ -29,7 +39,7 @@ func (d *debugger) graph(opened, closed []string) (json.RawMessage, error) {
 	defer s.graphMu.Unlock()
 	if !s.graphLoaded {
 		if err := s.script(fmt.Sprintf("exec(bytes.fromhex('%x').decode(), globals())", graphScript)); err != nil {
-			return nil, err
+			return err
 		}
 		s.graphLoaded = true
 	}
@@ -37,32 +47,31 @@ func (d *debugger) graph(opened, closed []string) (json.RawMessage, error) {
 	// The adapter doesn't return what a script prints.
 	file, err := os.CreateTemp("", "agd-graph-*.json")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	file.Close()
 	defer os.Remove(file.Name())
-	arguments, err := json.Marshal(map[string]any{
-		"thread": thread, "folder": d.folder, "result": file.Name(),
-		"opened": append([]string{}, opened...), "closed": append([]string{}, closed...),
-	})
+	arguments := map[string]any{"thread": thread, "folder": d.folder, "result": file.Name()}
+	maps.Copy(arguments, options)
+	encoded, err := json.Marshal(arguments)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := s.script(fmt.Sprintf("agd_graph('%x')", arguments)); err != nil {
-		return nil, err
+	if err := s.script(fmt.Sprintf("agd_call(%s, '%x')", function, encoded)); err != nil {
+		return err
 	}
-	result, err := os.ReadFile(file.Name())
+	data, err := os.ReadFile(file.Name())
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var failure struct{ Error string }
-	if err := json.Unmarshal(result, &failure); err != nil {
-		return nil, errors.New("LLDB could not run the graph script")
+	if err := json.Unmarshal(data, &failure); err != nil {
+		return errors.New("LLDB could not run agd's script")
 	}
 	if failure.Error != "" {
-		return nil, errors.New(failure.Error)
+		return errors.New(failure.Error)
 	}
-	return result, nil
+	return json.Unmarshal(data, result)
 }
 
 // script runs a line of Python in LLDB.

@@ -135,14 +135,14 @@ func find(t *testing.T, dbg *debugger, ref int, name string) variable {
 func TestBreakpointC(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", cSource, "gcc", "-g", "-O0")
-	if err := dbg.start("prog", map[string][]int{"main.c": {6}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.c": {6}}, false); err != nil {
 		t.Fatal(err)
 	}
 	state := waitFor(t, dbg, "stopped")
 	if state.Path != "main.c" || state.Line != 6 {
 		t.Errorf("stopped at %s:%d, want main.c:6", state.Path, state.Line)
 	}
-	if err := dbg.start("prog", nil); err != errBusy {
+	if err := dbg.start("prog", nil, false); err != errBusy {
 		t.Errorf("second start: %v, want %v", err, errBusy)
 	}
 	locals := state.Scopes[0].Ref
@@ -164,7 +164,7 @@ func TestBreakpointC(t *testing.T) {
 func TestBreakpointRust(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.rs", rustSource, "rustc", "-g")
-	if err := dbg.start("prog", map[string][]int{"main.rs": {6}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.rs": {6}}, false); err != nil {
 		t.Fatal(err)
 	}
 	state := waitFor(t, dbg, "stopped")
@@ -191,7 +191,7 @@ func TestBreakpointRust(t *testing.T) {
 func TestPointers(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", pointerSource, "gcc", "-g", "-O0")
-	if err := dbg.start("prog", map[string][]int{"main.c": {8}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.c": {8}}, false); err != nil {
 		t.Fatal(err)
 	}
 	locals := waitFor(t, dbg, "stopped").Scopes[0].Ref
@@ -240,7 +240,7 @@ func resumeTo(t *testing.T, dbg *debugger, want int, action, target string, line
 func TestStepping(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", stepSource, "gcc", "-g", "-O0")
-	if err := dbg.start("prog", map[string][]int{"main.c": {9}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.c": {9}}, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, dbg, "stopped")
@@ -277,7 +277,7 @@ func TestStepping(t *testing.T) {
 func TestSkipIgnoresBreakpoints(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", stepSource, "gcc", "-g", "-O0")
-	if err := dbg.start("prog", map[string][]int{"main.c": {7, 9, 3}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.c": {7, 9, 3}}, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, dbg, "stopped")
@@ -304,7 +304,7 @@ func TestSkipIgnoresBreakpoints(t *testing.T) {
 func TestInterruptedStep(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", stepSource, "gcc", "-g", "-O0")
-	if err := dbg.start("prog", map[string][]int{"main.c": {3, 12}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.c": {3, 12}}, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, dbg, "stopped")
@@ -331,7 +331,7 @@ func TestSkipToCurrentLine(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			dbg := build(t, "main.c", stepSource, "gcc", "-g", "-O0")
-			if err := dbg.start("prog", map[string][]int{"main.c": {tt.breakpoint}}); err != nil {
+			if err := dbg.start("prog", map[string][]int{"main.c": {tt.breakpoint}}, false); err != nil {
 				t.Fatal(err)
 			}
 			state := waitFor(t, dbg, "stopped")
@@ -353,7 +353,7 @@ func TestSkipToCurrentLine(t *testing.T) {
 func TestSteppingRust(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.rs", rustStepSource, "rustc", "-g")
-	if err := dbg.start("prog", map[string][]int{"main.rs": {5}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.rs": {5}}, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, dbg, "stopped")
@@ -366,7 +366,7 @@ func TestSteppingRust(t *testing.T) {
 func TestLookup(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", pointerSource, "gcc", "-g", "-O0")
-	if err := dbg.start("prog", map[string][]int{"main.c": {8}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.c": {8}}, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, dbg, "stopped")
@@ -399,7 +399,7 @@ fn main() {
     println!("{} {:?}", r.x, v);
 }
 `, "rustc", "-g")
-	if err := dbg.start("prog", map[string][]int{"main.rs": {6}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.rs": {6}}, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, dbg, "stopped")
@@ -413,7 +413,7 @@ fn main() {
 func TestCallStack(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", stepSource, "gcc", "-g", "-O0")
-	if err := dbg.start("prog", map[string][]int{"main.c": {4}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.c": {4}}, false); err != nil {
 		t.Fatal(err)
 	}
 	state := waitFor(t, dbg, "stopped")
@@ -441,7 +441,7 @@ func TestCallStack(t *testing.T) {
 func TestStepOut(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", stepSource, "gcc", "-g", "-O0")
-	if err := dbg.start("prog", map[string][]int{"main.c": {3, 4}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.c": {3, 4}}, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, dbg, "stopped")
@@ -464,7 +464,7 @@ func TestRunawayRecursion(t *testing.T) {
 	dbg := build(t, "main.c", `int down(int n) { int r = down(n + 1); return r + n; }
 int main(void) { return down(0); }
 `, "gcc", "-g", "-O0", "-w")
-	if err := dbg.start("prog", nil); err != nil {
+	if err := dbg.start("prog", nil, false); err != nil {
 		t.Fatal(err)
 	}
 	state := waitFor(t, dbg, "stopped")
@@ -500,7 +500,7 @@ int main(void) {
 func TestInput(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", inputSource, "gcc", "-g", "-O0")
-	if err := dbg.start("prog", map[string][]int{"main.c": {5}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.c": {5}}, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, dbg, "stopped")
@@ -534,7 +534,7 @@ func TestInput(t *testing.T) {
 func TestEndOfInput(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", inputSource, "gcc", "-g", "-O0")
-	if err := dbg.start("prog", nil); err != nil {
+	if err := dbg.start("prog", nil, false); err != nil {
 		t.Fatal(err)
 	}
 	waitForInput(t, dbg, "Name: ")
@@ -555,7 +555,7 @@ fn main() {
     println!("got {:?}", line);
 }
 `, "rustc", "-g")
-	if err := dbg.start("prog", nil); err != nil {
+	if err := dbg.start("prog", nil, false); err != nil {
 		t.Fatal(err)
 	}
 	waitForInput(t, dbg, "")
@@ -573,7 +573,7 @@ fn main() {
 func TestRunToExit(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", cSource, "gcc", "-O0") // no debug info
-	if err := dbg.start("prog", map[string][]int{"main.c": {6}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.c": {6}}, false); err != nil {
 		t.Fatal(err)
 	}
 	state := waitFor(t, dbg, "idle")
@@ -590,7 +590,7 @@ func TestRunToExit(t *testing.T) {
 func TestStopKillsRunningProgram(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", loopSource, "gcc", "-g")
-	if err := dbg.start("prog", nil); err != nil {
+	if err := dbg.start("prog", nil, false); err != nil {
 		t.Fatal(err)
 	}
 	program := filepath.Join(dbg.folder, "prog")
@@ -616,7 +616,7 @@ func TestStartErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, program := range []string{"", "missing"} {
-		if err := dbg.start(program, nil); err == nil {
+		if err := dbg.start(program, nil, false); err == nil {
 			t.Errorf("start(%q) succeeded", program)
 		}
 	}

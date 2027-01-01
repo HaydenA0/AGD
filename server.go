@@ -64,10 +64,11 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		var body struct {
 			Program     string           `json:"program"`
 			Breakpoints map[string][]int `json:"breakpoints"`
+			TrackMemory bool             `json:"trackMemory"`
 		}
 		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
 		if err == nil {
-			err = dbg.start(body.Program, body.Breakpoints)
+			err = dbg.start(body.Program, body.Breakpoints, body.TrackMemory)
 		}
 		if err != nil {
 			fail(w, err)

@@ -90,6 +90,9 @@ type session struct {
 	graphMu     sync.Mutex
 	graphLoaded bool // graph.py is loaded into LLDB, guarded by graphMu
 
+	tracker  string // the library that tracks memory, or empty
+	reported bool   // the leaks were printed; only used by run
+
 	// Guarded by debugger.mu.
 	frame    int    // the stack frame on screen
 	thread   int    // the thread that stopped
@@ -154,8 +157,9 @@ func (d *debugger) print(text string) {
 }
 
 // start launches program with breakpoints given as path -> line numbers.
-// Relative paths are relative to the folder.
-func (d *debugger) start(program string, breakpoints map[string][]int) error {
+// Relative paths are relative to the folder. trackMemory records the program's
+// allocations.
+func (d *debugger) start(program string, breakpoints map[string][]int, trackMemory bool) error {
 	if program == "" {
 		return errors.New("enter the path of a compiled program first")
 	}
@@ -166,7 +170,16 @@ func (d *debugger) start(program string, breakpoints map[string][]int) error {
 		return err
 	}
 
+	tracker := ""
+	if trackMemory {
+		var err error
+		if tracker, err = buildTracker(); err != nil {
+			return err
+		}
+	}
+
 	s := &session{
+		tracker:     tracker,
 		breakpoints: breakpoints,
 		resolved:    map[string][]int{},
 		initialized: make(chan struct{}, 1),
@@ -277,6 +290,9 @@ func (d *debugger) run(s *session, program string) string {
 				json.Unmarshal(msg.Body, &body)
 				message = fmt.Sprintf("Program exited with code %d", body.ExitCode)
 			case "terminated":
+				if s.tracker != "" && !s.reported {
+					d.print("agd: no report about freed memory, because the program didn't end normally or is statically linked\n")
+				}
 				d.disconnect(s)
 				return message
 			}
@@ -296,7 +312,12 @@ func (d *debugger) launch(s *session, program string) error {
 	if err != nil {
 		return err
 	}
+	environment := map[string]string{}
+	if s.tracker != "" {
+		environment["LD_PRELOAD"] = strings.TrimSuffix(s.tracker+":"+os.Getenv("LD_PRELOAD"), ":")
+	}
 	launched, err := a.send("launch", map[string]any{
+		"env":      environment,
 		"program":  program,
 		"cwd":      d.folder,
 		"terminal": "console", // the program's output arrives as output events
@@ -326,6 +347,14 @@ func (d *debugger) launch(s *session, program string) error {
 			if line == 0 {
 				d.print(fmt.Sprintf("agd: no code found for the breakpoint at %s:%d (was the program built with -g?)\n", path, lines[i]))
 			}
+		}
+	}
+	if s.tracker != "" {
+		err := a.request("setFunctionBreakpoints", map[string]any{
+			"breakpoints": []map[string]string{{"name": badFree}, {"name": programEnds}},
+		}, nil)
+		if err != nil {
+			return err
 		}
 	}
 	if err := a.request("configurationDone", map[string]any{}, nil); err != nil {
@@ -471,6 +500,29 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 		return s.adapter.request(request, map[string]any{"threadId": event.ThreadID}, nil)
 	}
 
+	message := "Stopped: " + event.Reason
+	if event.Description != "" {
+		message = "Stopped: " + strings.TrimSpace(event.Description)
+	}
+	d.mu.Lock()
+	s.thread = event.ThreadID
+	d.mu.Unlock()
+	if s.tracker != "" && event.Reason != "step" {
+		switch top.Name {
+		case programEnds:
+			if err := d.reportLeaks(s); err != nil {
+				return err
+			}
+			return resume("continue")
+		case badFree:
+			if message, err = d.explainBadFree(s); err != nil {
+				return err
+			}
+			// It is often too long for the status line.
+			d.print("agd: " + strings.TrimPrefix(message, "Stopped: ") + "\n")
+		}
+	}
+
 	d.mu.Lock()
 	action, request, skipTo := s.action, s.request, s.skipTo
 	// When a step ends on a breakpoint, LLDB reports that breakpoint on the
@@ -533,13 +585,7 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-
-	message := "Stopped: " + event.Reason
-	if event.Description != "" {
-		message = "Stopped: " + strings.TrimSpace(event.Description)
-	}
 	d.update(func(st *debugState) {
-		s.thread = event.ThreadID
 		st.Stop++
 		st.Status, st.Message, st.WaitingInput = "stopped", message, false
 		st.Calls = calls

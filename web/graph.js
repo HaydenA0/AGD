@@ -137,6 +137,18 @@ function createGraph(panel) {
     return element;
   }
 
+  function describePlace({ path, line, function: name }) {
+    return path ? `${path}:${line} in ${name}` : `${name} (library)`;
+  }
+
+  function describeObject(object) {
+    const lines = [`${object.region === "heap" ? "On the heap" : "Not on the heap"}, at ${object.address}`];
+    if (object.allocated) lines.push(`${object.bytes} bytes, allocated at ${describePlace(object.allocated)}`);
+    if (object.needed) lines.push(`Too small: one ${object.title} takes ${object.needed} bytes`);
+    if (object.freed) lines.push(`Freed at ${describePlace(object.freed)}`);
+    return lines.join("\n");
+  }
+
   function fillBox(element, box, title) {
     element.dataset.key = box.key;
     element.classList.toggle("links", box.links);
@@ -144,6 +156,8 @@ function createGraph(panel) {
     const rows = box.rows.map((row, i) => createRow(box, row, i === 0 ? title : undefined));
     rows[0].classList.toggle("title", title !== undefined || box.rows.length > 1);
     if (box.links) rows[0].append(span("toggle", box.open ? "▾ hide links" : "▸ show links"));
+    if (box.freed) rows[0].append(span("warning", "freed"));
+    else if (box.needed) rows[0].append(span("warning", `only ${box.bytes} of ${box.needed} bytes`));
     element.replaceChildren(...rows);
   }
 
@@ -259,6 +273,7 @@ function createGraph(panel) {
       };
     }
 
+    const freed = new Set(data.objects.filter((o) => o.freed).map((o) => o.key));
     const shown = new Set();
     for (const box of [...data.calls.flatMap((c) => c.variables), ...data.objects]) {
       for (const row of box.rows) {
@@ -286,6 +301,7 @@ function createGraph(panel) {
         path.setAttribute("d", d);
         path.style.d = `path("${d}")`; // the attribute alone isn't animated
         path.classList.toggle("changed", oldValue(box, row) !== undefined);
+        path.classList.toggle("freed", freed.has(row.to.box));
         path.dataset.from = box.key;
         path.dataset.to = row.to.box;
       }
@@ -300,7 +316,13 @@ function createGraph(panel) {
   function draw(data, stop) {
     current = snapshot(data, stop);
     drawn = stop;
-    note.textContent = data.truncated ? "Only the first 150 objects are drawn." : "";
+    const notes = [];
+    if (data.truncated) notes.push("Only the first 150 objects are drawn.");
+    if (data.overflow) notes.push("The program made too many allocations to track them all.");
+    if (document.getElementById("track").checked && !data.tracked) {
+      notes.push("Memory isn't tracked. The program may be statically linked.");
+    }
+    note.textContent = notes.join(" ");
     drawStack(data.calls);
 
     // What is open stays open when its links move to another variable, as they
@@ -325,7 +347,8 @@ function createGraph(panel) {
       }
       element.className = `graph-box object ${object.region}`;
       element.classList.toggle("added", current.added.has(object.key));
-      element.title = `${object.region === "heap" ? "On the heap" : "Not on the heap"}, at ${object.address}`;
+      element.classList.toggle("freed", object.freed !== undefined);
+      element.title = describeObject(object);
       fillBox(element, object, object.title);
     }
 

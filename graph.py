@@ -1,7 +1,9 @@
-# Runs inside LLDB. agd_graph() collects what the "Structures and links" view
-# draws: the variables of each function call, and the objects they point to.
+# Runs inside LLDB. agd calls the functions at the end through agd_call().
+# agd_graph() collects what the "Structures and links" view draws: the variables
+# of each function call, and the objects they point to.
 
 import bisect
+import collections
 import json
 import os
 import struct
@@ -17,11 +19,56 @@ MAX_TEXT = 60
 MAX_HEAP = 64 << 20
 
 
+Record = collections.namedtuple("Record", "address size allocated_by freed_by number")
+
+
+class Records:
+    """What tracker.c recorded, if the program runs with it."""
+
+    def __init__(self, target):
+        self.found = False
+        self.overflow = False
+        self.latest = {}  # address -> Record
+        self.live, self.freed = [], []  # sorted by address
+        process = target.GetProcess()
+        symbols = target.FindSymbols("agd_memory", lldb.eSymbolTypeData)
+        if symbols.GetSize() == 0:
+            return
+        error = lldb.SBError()
+        header = process.ReadMemory(symbols[0].GetSymbol().GetStartAddress().GetLoadAddress(target), 32, error)
+        if not error.Success():
+            return
+        count, overflow, records, self.bad_address = struct.unpack("<4Q", header)
+        self.found, self.overflow = True, overflow > 0
+        if count == 0:
+            return
+        data = process.ReadMemory(records, count * 40, error)
+        if not error.Success():
+            raise RuntimeError("could not read the recorded allocations: %s" % error)
+        for record in sorted(map(Record._make, struct.iter_unpack("<5Q", data))):
+            self.latest[record.address] = record
+            (self.freed if record.freed_by else self.live).append(record)
+
+    def find(self, address):
+        """Returns the allocation that the address belongs or belonged to."""
+        if address in self.latest and not self.latest[address].freed_by:
+            return self.latest[address]
+        for records in (self.live, self.freed):
+            i = bisect.bisect_right(records, (address, 1 << 64)) - 1
+            # Freed ones can overlap, as their memory is divided up anew.
+            for record in reversed(records[max(0, i - 20):i + 1]):
+                if address < record.address + max(record.size, 1):
+                    return record
+        return None
+
+
 class Memory:
     """The program's memory regions and, for glibc, its malloc chunks."""
 
-    def __init__(self, process):
+    def __init__(self, target):
+        process = target.GetProcess()
         self.process = process
+        self.records = Records(target)
         self.regions = []  # (start, end, name)
         with open("/proc/%d/maps" % process.GetProcessID()) as maps:
             for line in maps:
@@ -63,16 +110,20 @@ class Memory:
             offset += size
 
     def chunk(self, address):
-        """Returns (start, usable size) of the malloc chunk at address."""
+        """Returns (start, size, record) of the allocation at address. Without
+        a record, the size is what malloc rounded it up to."""
+        record = self.records.find(address)
+        if record:
+            return record.address, record.size, record
         i = bisect.bisect_right(self.chunks, address) - 1
         if i >= 0 and address < self.chunks[i] + self.sizes[i]:
-            return self.chunks[i], self.sizes[i]
+            return self.chunks[i], self.sizes[i], None
         # malloc gives big blocks a memory region of their own.
         region = self.region(address)
         if region and region[2] == "" and address % 4096 == 16:
             size = struct.unpack("<Q", self.read(address - 8, 8) or bytes(8))[0]
             if size & 2 and size & ~7 <= region[1] - address + 16:
-                return address, (size & ~7) - 16
+                return address, (size & ~7) - 16, None
         return None
 
 
@@ -96,6 +147,7 @@ class Box:
         self.rows = []
         self.opened = False
         self.visited = False
+        self.details = {}
 
 
 class Graph:
@@ -104,7 +156,8 @@ class Graph:
         self.thread = thread
         self.folder = os.path.join(folder, "")
         self.opened, self.closed = set(opened), set(closed)
-        self.memory = Memory(target.GetProcess())
+        self.memory = Memory(target)
+        self.describe = places(target, folder)
         self.calls = []
         self.variables = []
         self.objects = {}  # address -> Box
@@ -225,18 +278,29 @@ class Graph:
             return 1, True
         return max(usable // size, 1), len(fitting) == 1
 
-    def add_object(self, row, start, usable):
+    def add_object(self, row, start, usable, record=None):
         """Adds the object at start, with the type that the pointer has."""
         kind = row["_pointee"]
         size = kind.GetByteSize()
-        count, exact = self.count_elements(row, size, usable) if usable else (1, True)
+        if record:
+            count, exact = max(record.size // size, 1), True
+        else:
+            count, exact = self.count_elements(row, size, usable) if usable else (1, True)
         if count > 1:
             kind = kind.GetArrayType(min(count, 1 << 20))
         value = self.target.CreateValueFromAddress("object", lldb.SBAddress(start, self.target), kind)
         box = Box("%x" % start, start, max(usable, size))
         box.title = row["_pointee"].GetName() + ("[%s%d]" % ("" if exact else "up to ", count) if count > 1 else "")
-        box.region = "heap" if usable else "static"
+        box.region = "heap" if usable or record else "static"
         self.add_rows(box, value, "")
+        if record:
+            box.details = {"bytes": record.size, "allocated": self.describe(record.allocated_by)}
+            if record.size < size:
+                box.details["needed"] = size
+            if record.freed_by:
+                box.details["freed"] = self.describe(record.freed_by)
+                for leftover in box.rows:  # its pointers mean nothing any more
+                    leftover.pop("_target", None)
         self.objects[start] = box
         return box
 
@@ -299,8 +363,9 @@ class Graph:
         # A plain pointer variable has nothing to open: what it points to does.
         for call in self.calls:
             call["variables"] = [self.output(b, links=b.links and len(b.rows) > 1) for b in call["variables"]]
-        objects = [dict(self.output(b, links=b.links), title=b.title, region=b.region, address="0x%x" % b.address) for b in self.objects.values()]
-        return {"calls": self.calls, "objects": objects, "truncated": self.truncated}
+        objects = [dict(self.output(b, links=b.links), title=b.title, region=b.region, address="0x%x" % b.address, **b.details) for b in self.objects.values()]
+        return {"calls": self.calls, "objects": objects, "truncated": self.truncated,
+                "tracked": self.memory.records.found, "overflow": self.memory.records.overflow}
 
     def link(self, row):
         """Sets what the pointer leads to, if that is drawn."""
@@ -322,13 +387,65 @@ class Graph:
         return {"key": box.key, "rows": rows, "open": box.opened, "links": links}
 
 
-def agd_graph(arguments):
+def places(target, folder):
+    """Returns a function that describes the code a return address leads to."""
+    folder = os.path.join(folder, "")
+    known = {}
+
+    def describe(address):
+        if address not in known:
+            # The call is before the address that it returns to.
+            where = target.ResolveLoadAddress(address - 1)
+            line = where.GetLineEntry()
+            path = os.path.realpath(line.GetFileSpec().fullpath or "")
+            inside = path.startswith(folder)
+            known[address] = {
+                "path": path[len(folder):] if inside else "",
+                "line": line.GetLine() if inside else 0,
+                "function": where.GetFunction().GetName() or where.GetSymbol().GetName() or "?",
+            }
+        return known[address]
+
+    return describe
+
+
+def agd_graph(target, thread, options):
+    return Graph(target, thread, options["folder"], options["opened"], options["closed"]).build()
+
+
+def agd_bad_free_info(target, thread, options):
+    records = Records(target)
+    describe = places(target, options["folder"])
+    record = records.latest.get(records.bad_address)
+    return {
+        "address": "0x%x" % records.bad_address,
+        "allocated": describe(record.allocated_by) if record else None,
+        "freed": describe(record.freed_by) if record and record.freed_by else None,
+    }
+
+
+def agd_leaks(target, thread, options):
+    records = Records(target)
+    describe = places(target, options["folder"])
+    leaks = {}
+    for record in records.latest.values():
+        if record.freed_by:
+            continue
+        where = describe(record.allocated_by)
+        if where["path"]:  # the C library keeps some memory for itself
+            leak = leaks.setdefault((where["path"], where["line"]), {"where": where, "blocks": 0, "bytes": 0})
+            leak["blocks"] += 1
+            leak["bytes"] += record.size
+    return {"overflow": records.overflow, "leaks": [leaks[key] for key in sorted(leaks)]}
+
+
+def agd_call(function, arguments):
     """arguments is JSON as hex. The result is written to the file it names."""
     options = json.loads(bytes.fromhex(arguments))
     try:
         target = lldb.debugger.GetSelectedTarget()
         thread = target.GetProcess().GetThreadByID(options["thread"])
-        result = Graph(target, thread, options["folder"], options["opened"], options["closed"]).build()
+        result = function(target, thread, options)
     except Exception:
         result = {"error": traceback.format_exc()}
     with open(options["result"], "w") as file:

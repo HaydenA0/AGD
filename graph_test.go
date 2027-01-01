@@ -18,6 +18,8 @@ type graphBox struct {
 	Key, Title, Region string
 	Open, Links        bool
 	Rows               []graphRow
+	Bytes, Needed      int
+	Allocated, Freed   *place
 }
 
 type graphData struct {
@@ -25,8 +27,8 @@ type graphData struct {
 		Name      string
 		Variables []graphBox
 	}
-	Objects   []graphBox
-	Truncated bool
+	Objects            []graphBox
+	Truncated, Tracked bool
 }
 
 func getGraph(t *testing.T, dbg *debugger, opened, closed []string) graphData {
@@ -96,7 +98,7 @@ func TestGraphExample(t *testing.T) {
 	}
 	line := 1 + strings.Count(strings.Split(string(source), `printf("box at`)[0], "\n")
 	dbg := build(t, "main.c", string(source), "gcc", "-g", "-O0")
-	if err := dbg.start("prog", map[string][]int{"main.c": {line}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.c": {line}}, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, dbg, "stopped")
@@ -186,7 +188,7 @@ int main(void) {
 func TestGraphPointers(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", tricksSource, "gcc", "-g", "-O0", "-w")
-	if err := dbg.start("prog", map[string][]int{"main.c": {6}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.c": {6}}, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, dbg, "stopped")
@@ -248,7 +250,7 @@ int main(void) {
     return head->value;
 }
 `, "gcc", "-g", "-O0")
-	if err := dbg.start("prog", map[string][]int{"main.c": {11}}); err != nil {
+	if err := dbg.start("prog", map[string][]int{"main.c": {11}}, false); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, dbg, "stopped")
