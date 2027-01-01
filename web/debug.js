@@ -74,6 +74,7 @@ async function startDebugUI(editor) {
   const profileButton = document.getElementById("profile");
   const repeatButton = document.getElementById("repeat");
   const jump = setUpDefinitions(editor, (text) => { statusText.textContent = statusText.title = text ?? state.message ?? ""; }, () => history.close());
+  const hotspots = createHotspots(jump);
   const history = createHistory(jump);
   let profiles = null; // state.profiles of the one on screen
   let counted = 0;
@@ -433,6 +434,8 @@ async function startDebugUI(editor) {
       outputPanel.scrollTop = outputPanel.scrollHeight;
     }
 
+    // The debugger needs the panels while a program is stopped or steps.
+    document.querySelector("aside").classList.toggle("profiled", state.profiles > 0 && state.status !== "stopped" && !stop);
     if (profiles !== state.profiles) {
       const isNew = profiles !== null;
       profiles = state.profiles;
@@ -440,12 +443,14 @@ async function startDebugUI(editor) {
       if (profiles) {
         showTimes(isNew);
         showBenchmark();
+        hotspots.update();
         history.reload();
       }
     } else if (state.counted !== counted) { // the same profile, now with the calls
       counted = state.counted;
       showTimes();
       showBenchmark();
+      hotspots.update();
       history.reload();
     }
 
@@ -603,7 +608,9 @@ async function startDebugUI(editor) {
     fileUpdated(moved) {
       breakpoints = moved;
       draw();
-      if (profiles) showTimes();
+      if (!profiles) return;
+      showTimes();
+      hotspots.update(); // the functions may have moved
     },
   };
 }

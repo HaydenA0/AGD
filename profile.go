@@ -48,7 +48,8 @@ type profile struct {
 	lines     map[string][]timing // the hot ones
 	all       map[string][]timing // every line with samples
 	hottest   spotInFile
-	runs      int // the times are the average of this many
+	hot       []hotFunction // the one with the most work of its own first
+	runs      int           // the times are the average of this many
 	counts    runCounts
 	ms        float64       // of the whole program; of the folder's code if it is an average
 	cpu       time.Duration // the whole run, if it is a single one
@@ -619,8 +620,10 @@ func (c *stackCounter) profile(u *unwinder, folder string, runs int) *profile {
 	functions, lines, own := map[sourceLine]tally{}, map[sourceLine]tally{}, map[sourceLine]tally{}
 	inFunctions, inLines := map[sourceLine]tally{}, map[sourceLine]tally{} // the part of it for allocating
 	names := map[sourceLine]string{}
+	hot := &hotCounter{map[sourceLine]*hotTally{}}
 	for key, count := range c.counts {
 		stack := stacks[key]
+		hot.add(places, stack, count)
 		from := len(stack) // whoever is from here on called an allocating function
 		for i, address := range stack {
 			if allocating(address, i == 0) {
@@ -676,6 +679,7 @@ func (c *stackCounter) profile(u *unwinder, folder string, runs int) *profile {
 			sortTimings(list)
 		}
 	}
+	p.hot = hot.result(milliseconds, share)
 	most := time.Duration(0)
 	for k, count := range own {
 		if count.time > most || count.time == most && (k.path < p.hottest.Path || k.path == p.hottest.Path && k.line < p.hottest.Line) {

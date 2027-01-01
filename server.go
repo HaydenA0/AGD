@@ -80,6 +80,9 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write(data)
 	})
+	mux.HandleFunc("GET /api/hotspots", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, dbg.hotspots(root), nil)
+	})
 	mux.HandleFunc("GET /api/history", func(w http.ResponseWriter, r *http.Request) {
 		benchmarks, err := savedBenchmarks(dbg.folder)
 		reply(w, benchmarks, err)
