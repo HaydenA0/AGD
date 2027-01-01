@@ -99,8 +99,21 @@ type session struct {
 	pid      int    // the program, 0 until it runs
 	action   string // what the user asked for last: next, stepIn, stepOut or continue
 	request  string // the last request sent to resume, which agd may have added
+	last     spot   // where the program stopped last
 	stepStop string // address of the last stop, if a step ended on a breakpoint
 	skipTo   string // file of the skip target, while it replaces the breakpoints
+}
+
+// spot is a place in the code, in a certain call.
+type spot struct {
+	address, file string
+	line, depth   int
+}
+
+// samePiece reports whether both are pieces of one line that is running once.
+// Coming back to the same address instead means that the line runs again.
+func (a spot) samePiece(b spot) bool {
+	return a.file != "" && a.file == b.file && a.line == b.line && a.depth == b.depth && a.address != b.address
 }
 
 func newDebugger(folder, command string) (*debugger, error) {
@@ -531,6 +544,14 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 	// A step that was interrupted by a breakpoint stays pending in LLDB and can
 	// end during a later "continue".
 	leftover := event.Reason == "step" && action == "continue"
+	here := spot{top.Address, top.Source.Path, top.Line, len(trace.StackFrames)}
+	// The breakpoint of a line stops at each piece that the compiler made of it.
+	piece := event.Reason == "breakpoint" && !repeated && skipTo == "" && here.samePiece(s.last)
+	if piece {
+		d.mu.Unlock()
+		return resume(request)
+	}
+	s.last = here
 	s.stepStop = ""
 	if event.Reason == "step" && d.hasBreakpoint(s, top.Source.Path, top.Line) {
 		s.stepStop = top.Address

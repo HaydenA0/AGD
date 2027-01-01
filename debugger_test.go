@@ -621,3 +621,53 @@ func TestStartErrors(t *testing.T) {
 		}
 	}
 }
+
+// Rust splits a line with a macro into pieces, and a breakpoint stops at each.
+// That must still count as one stop.
+func TestBreakpointOnMacroLine(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T) *debugger {
+		dbg := build(t, "main.rs", `fn show(n: i32) {
+    println!("{} {}", n, n + 1);
+}
+fn main() {
+    for i in 0..3 {
+        println!("{} {}", i, i.to_string().len());
+    }
+    show(5); show(6);
+    println!("end");
+}
+`, "rustc", "-g")
+		if err := dbg.start("prog", map[string][]int{"main.rs": {2, 6}}, false); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, dbg, "stopped")
+		return dbg
+	}
+	t.Run("continue", func(t *testing.T) {
+		t.Parallel()
+		dbg := start(t)
+		for i, want := range []string{"0 1\r\n", "0 1\r\n1 1\r\n"} {
+			resumeTo(t, dbg, 6, "continue", "", 0)
+			if got := strings.ReplaceAll(dbg.snapshot().Output, "\r", ""); got != strings.ReplaceAll(want, "\r", "") {
+				t.Errorf("after %d times: %q", i+1, got)
+			}
+		}
+		// Two calls from the same line are two stops.
+		resumeTo(t, dbg, 2, "continue", "", 0)
+		resumeTo(t, dbg, 2, "continue", "", 0)
+		if err := dbg.resume("continue", "", 0); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, dbg, "idle")
+	})
+	for _, action := range []string{"next", "stepIn"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			dbg := start(t)
+			resumeTo(t, dbg, 5, action, "", 0)
+			resumeTo(t, dbg, 6, action, "", 0)
+			resumeTo(t, dbg, 5, action, "", 0)
+		})
+	}
+}
