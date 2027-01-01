@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -37,6 +36,9 @@ type timing struct {
 	Calls        uint64       `json:"calls,omitempty"`        // of a function, in one run; 0 if unknown
 	Allocations  *allocations `json:"allocations,omitempty"`  // in one run; nil if there are none, or unknown
 	Runs         *lineRuns    `json:"runs,omitempty"`         // of a line; nil if unknown
+	IsFunction   bool         `json:"function,omitempty"`
+	Before       *comparison  `json:"before,omitempty"`  // nil if there is nothing to compare with
+	Earlier      []float64    `json:"earlier,omitempty"` // the times of a function in the runs before, the latest first
 }
 
 // profile is where a program spent its time.
@@ -48,7 +50,18 @@ type profile struct {
 	hottest   spotInFile
 	runs      int // the times are the average of this many
 	counts    runCounts
-	ended     syscall.WaitStatus // how the program did, for a single run
+	ms        float64 // of the whole program; of the folder's code if it is an average
+	samples   int
+	message   string // about the run, without the comparison
+
+	// For the comparison with other runs. info is nil if that makes no sense.
+	info         *runInfo
+	id           string
+	history      []*savedRun // of the same benchmark, the latest first
+	baseline     string      // the id of the one that the user chose
+	base         *savedRun   // what this is compared with, or nil
+	historyError error
+	ended        syscall.WaitStatus // how the program did, for a single run
 }
 
 // runCounts are from runs that only count, because that would distort the times.
@@ -65,6 +78,7 @@ type profiledRun struct {
 	input   string // what the user typed
 	status  int    // its exit code
 	counts  runCounts
+	info    *runInfo
 }
 
 type spotInFile struct {
@@ -96,7 +110,7 @@ var cargoProfile = []string{
 // startProfile builds the target, or takes the program as it is, and runs it
 // to the end while measuring where its time goes. It returns once that is under
 // way.
-func (d *debugger) startProfile(program string, t *target, arguments []string) error {
+func (d *debugger) startProfile(program string, t *target, arguments []string, benchmark string) error {
 	how := launchOptions{arguments: arguments, folder: d.folder}
 	language, message := "", "Profiling "+filepath.Base(program)
 	if t != nil {
@@ -113,10 +127,12 @@ func (d *debugger) startProfile(program string, t *target, arguments []string) e
 	}
 	go func() {
 		began := time.Now()
+		info := runInfo{Name: benchmark, Arguments: arguments, CPU: cpuModel(), Began: began}
+		info.Commit, info.Edited = gitState(ctx, d.folder)
+		home := ""
 		var err error
 		message, short := "", false
 		if t != nil {
-			var home string
 			if program, home, err = cargoBuild(ctx, d.folder, *t, d.print, cargoProfile...); err != nil {
 				message = buildFailure(err)
 			} else {
@@ -130,14 +146,21 @@ func (d *debugger) startProfile(program string, t *target, arguments []string) e
 				message = "Could not profile: " + err.Error()
 			} else {
 				p.began = began
+				if ctx.Err() == nil {
+					if info.Target = program; t != nil {
+						info.Target = strings.Join([]string{t.Kind, t.Name, t.Test, t.Label}, " ")
+					}
+					info.Input, info.Build = inputHash(b.typed), buildOptions(program, d.folder, home, t)
+					p.comparable(d.folder, info)
+				}
 				d.mu.Lock()
 				d.profile = p
 				d.profiles++
 				if d.again = nil; short {
-					d.again = &profiledRun{program: program, how: how, began: began, input: b.typed}
+					d.again = &profiledRun{program: program, how: how, began: began, input: b.typed, info: p.info}
 				}
 				d.mu.Unlock()
-				message += d.addCounts(ctx, p, t, program, how, b.typed)
+				message = d.keep(message + d.addCounts(ctx, p, t, program, how, b.typed))
 			}
 		} else if ctx.Err() != nil {
 			message = "Stopped"
@@ -297,6 +320,7 @@ func (d *debugger) measure(ctx context.Context, b *building, program string, how
 
 	d.update(func(st *debugState) { st.Message, st.WaitingInput = "Looking up the source lines", false }) // takes seconds for a huge program
 	p = stacks.profile(u, d.folder, 1)
+	p.ms, p.samples = stacks.total.time.Seconds()*1000, stacks.total.samples
 	p.ended = usage.Sys().(syscall.WaitStatus)
 	cpu := usage.UserTime() + usage.SystemTime()
 	message = fmt.Sprintf("Ran %s, %s of it on the CPU", duration(max(wall, cpu)), duration(cpu))
@@ -344,13 +368,19 @@ func (d *debugger) repeatProfile() error {
 		if err != nil {
 			message = "Could not profile: " + err.Error()
 		}
-		d.mu.Lock()
 		if p != nil {
 			p.began, p.counts = again.began, again.counts
+			if again.info != nil && p.samples > 0 {
+				info := *again.info
+				info.Began = time.Now()
+				p.comparable(d.folder, info)
+			}
+			d.mu.Lock()
 			d.profile = p
 			d.profiles++
+			d.mu.Unlock()
+			message = d.keep(message)
 		}
-		d.mu.Unlock()
 		d.endBuild(b)
 		d.update(func(st *debugState) {
 			*st = debugState{Status: "idle", Message: message, Output: output, Language: st.Language, CanRepeat: true}
@@ -447,6 +477,7 @@ func (d *debugger) measureRepeated(ctx context.Context, again *profiledRun) (*pr
 			runs, duration(max(3*each, 100*time.Nanosecond)), duration(average)), nil
 	}
 	own := stacks.own.time / time.Duration(runs)
+	p.ms, p.samples = own.Seconds()*1000, stacks.own.samples
 	message := fmt.Sprintf("Average of %d runs: %s in your code. The other %s are mostly for starting the program", runs, duration(own), duration(max(0, average-own)))
 	if stacks.own.samples < enoughSamples {
 		message += fmt.Sprintf(". Only %d samples, so the times are rough", stacks.own.samples)
@@ -616,7 +647,7 @@ func (c *stackCounter) profile(u *unwinder, folder string, runs int) *profile {
 	}
 	for _, timings := range []map[string][]timing{p.functions, p.lines, p.all} {
 		for _, list := range timings {
-			slices.SortFunc(list, func(a, b timing) int { return cmp.Compare(a.Line, b.Line) })
+			sortTimings(list)
 		}
 	}
 	most := time.Duration(0)
@@ -640,13 +671,20 @@ func (d *debugger) profileOf(root *os.Root, path string) fileProfile {
 	result.Hottest, result.Average = p.hottest, p.runs > 1
 	functions, details := p.details(path)
 	info, err := root.Stat(path)
-	if err != nil || len(functions)+len(details) == 0 {
+	if err != nil || len(details) == 0 {
 		return result
 	}
-	if result.Changed = info.ModTime().After(p.began); !result.Changed {
-		result.Functions = append(result.Functions, functions...)
-		result.Lines = append(result.Lines, p.lines[path]...)
-		result.Details = append(result.Details, details...)
+	if result.Changed = info.ModTime().After(p.began); result.Changed {
+		return result
+	}
+	p.compare(root, path, details)
+	result.Details = details
+	result.Lines = append(result.Lines, p.lines[path]...)
+	for _, t := range details {
+		// A function that is now too fast to be seen still gets its old time.
+		if slices.ContainsFunc(functions, func(f timing) bool { return f.Line == t.Line }) || t.IsFunction && t.Before != nil && t.Before.Change != 0 {
+			result.Functions = append(result.Functions, t)
+		}
 	}
 	return result
 }
@@ -688,22 +726,22 @@ func (p *profile) details(path string) (functions, all []timing) {
 				l := lines[line]
 				l.Line, l.Runs = line, &runs
 				if runs.isFunction { // without samples
-					l.Calls, l.Runs = c.calls[path][line], nil
+					l.Calls, l.Runs, l.IsFunction = c.calls[path][line], nil, true
 				}
 				lines[line] = l
 			}
 		}
 	}
 	for _, f := range isFunction {
+		f.IsFunction = true
 		functions = append(functions, f)
 		all = append(all, f)
 	}
 	for _, l := range lines {
 		all = append(all, l)
 	}
-	for _, list := range [][]timing{functions, all} {
-		slices.SortFunc(list, func(a, b timing) int { return cmp.Compare(a.Line, b.Line) })
-	}
+	sortTimings(functions)
+	sortTimings(all)
 	return functions, all
 }
 

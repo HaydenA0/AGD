@@ -71,6 +71,11 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #status { color: #dcdcaa; }
 #repeat { flex: none; padding: 3px 8px; border: 1px solid #007acc; background: #094771; color: #ffffff; font: inherit; cursor: pointer; }
 #repeat[hidden] { display: none; }
+#benchmark { display: flex; flex: none; gap: 16px; white-space: nowrap; padding: 0 12px 6px; color: #b0b0b0; }
+#benchmark[hidden] { display: none; }
+#benchmark label { display: flex; align-items: center; min-width: 0; }
+#benchmark input { width: 130px; }
+#benchmark input, #benchmark select { min-width: 60px; max-width: 340px; margin-left: 4px; padding: 3px 6px; border: 1px solid #3c3c3c; background: #3c3c3c; color: #cccccc; font: inherit; }
 
 #view-divider { height: 5px; flex: none; background: #3c3c3c; cursor: row-resize; touch-action: none; }
 #view-divider[hidden], .view[hidden] { display: none; }
@@ -308,6 +313,8 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 .monaco-editor .time { color: #8a8a8a; font-style: italic; }
 .monaco-editor .time.warm { color: #d0a860; }
 .monaco-editor .time.hot { color: #ff9d5c; }
+.monaco-editor .time.better { color: #6fd08c; }
+.monaco-editor .time.worse { color: #f48771; }
 .breakpoint { cursor: pointer; }
 .breakpoint::before {
   content: "";

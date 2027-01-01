@@ -110,13 +110,33 @@ async function startDebugUI(editor) {
     return parts.join(" · ");
   }
 
+  // How a function was in the run that it is compared with, as far as it differs.
+  function formatBefore({ ms, calls = 0, allocations, before }, average) {
+    if (!before) return null;
+    const parts = [];
+    // Programs with threads don't count exactly the same every time.
+    const differs = (a, b) => Math.abs(a - b) > 0.01 * Math.max(a, b);
+    const newCount = allocations?.count ?? 0, oldCount = before.allocations?.count ?? 0;
+    if (before.change) parts.push(formatMs(before.ms, average));
+    if (before.callsKnown && differs(calls, before.calls)) parts.push(many(before.calls, "call"));
+    if (before.allocationsKnown && differs(newCount, oldCount)) parts.push(many(oldCount, "alloc"));
+    if (!parts.length) return null;
+    const each = before.change && calls && before.calls && Math.max(calls / before.calls, before.calls / calls) >= 2
+      ? ` (${formatEach(before.ms / before.calls)} per call, now ${formatEach(ms / calls)})` : "";
+    const change = before.change || (before.allocationsKnown && differs(newCount, oldCount) ? Math.sign(newCount - oldCount) : 0);
+    return { text: `was ${parts.join(", ")}${each}`, heat: change < 0 ? " better" : change > 0 ? " worse" : "" };
+  }
+
+  function formatEach(ms) {
+    const ns = ms * 1e6;
+    return ns >= 1e9 ? `${(ns / 1e9).toPrecision(3)} s` : ns >= 1e6 ? `${(ns / 1e6).toPrecision(3)} ms` : ns >= 1000 ? `${(ns / 1000).toPrecision(3)} µs` : `${ns >= 10 ? Math.round(ns) : ns.toFixed(1)} ns`;
+  }
+
   // Everything about a line, for when the mouse is over it.
-  function describeLine({ ms, samples, calls, runs, allocations, allocatingMs = 0 }, average) {
+  function describeLine({ ms, samples, calls, runs, allocations, allocatingMs = 0, before, earlier }, average) {
     const text = [];
     if (calls) {
-      const each = ms * 1e6 / calls;
-      const time = each >= 1e6 ? formatMs(each / 1e6, average) : each >= 1000 ? `${(each / 1000).toPrecision(3)} µs` : `${each >= 10 ? Math.round(each) : each.toFixed(1)} ns`;
-      text.push(`Called **${number(calls)}** ${calls === 1 ? "time" : "times"}${samples && calls > 1 ? `, about ${time} each` : ""}`);
+      text.push(`Called **${number(calls)}** ${calls === 1 ? "time" : "times"}${samples && calls > 1 ? `, about ${formatEach(ms / calls)} each` : ""}`);
     } else if (runs) {
       text.push(runs.count ? `Ran **${number(runs.count)}** ${runs.count === 1 ? "time" : "times"}` : "Never ran");
       if (runs.most > runs.count) text.push(`A part of this line ran **${number(runs.most)}** ${runs.most === 1 ? "time" : "times"}`);
@@ -127,6 +147,15 @@ async function startDebugUI(editor) {
       text.push(`**${number(allocations.count)}** ${allocations.count === 1 ? "allocation" : "allocations"}, ${formatBytes(allocations.bytes)} in total${grown}`);
     }
     if (allocatingMs > 0) text.push(`${formatMs(allocatingMs, average)} (${Math.round(100 * allocatingMs / ms)}% of its time) went into allocating and freeing memory`);
+    if (before) {
+      const old = [];
+      if (before.timeKnown && before.samples) old.push(formatMs(before.ms, average) + (before.change ? "" : " (no clear change)"));
+      if (before.calls) old.push(many(before.calls, "call"));
+      else if (before.runs) old.push(`ran ${many(before.runs.count, "time")}`);
+      if (before.allocationsKnown && (allocations || before.allocations)) old.push(before.allocations ? `${many(before.allocations.count, "allocation")}, ${formatBytes(before.allocations.bytes)}` : "no allocations");
+      if (old.length) text.push(`Before: ${old.join(" · ")}${before.edited ? ". The function was edited since" : ""}`);
+    }
+    if (earlier?.length > 1) text.push(`Runs before this one, latest first: ${earlier.map((ms) => formatMs(ms, average)).join(", ")}`);
     return text.join("\n\n");
   }
 
@@ -148,15 +177,20 @@ async function startDebugUI(editor) {
       range: new monaco.Range(t.line, 1, t.line, model.getLineMaxColumn(t.line)),
       options: { hoverMessage: { value: describeLine(t, average) } },
     })).filter((h) => h.options.hoverMessage.value) : [];
-    times.set(model ? [...functions, ...lines].filter(inFile).map((t) => {
+    const marks = [...functions, ...lines];
+    times.set(model ? marks.filter(inFile).map((t) => {
+      const isFunction = functions.includes(t);
+      const old = isFunction ? formatBefore(t, average) : null;
+      const ghost = (text, heat) => ({ content: `    ${text}`.replaceAll(" ", "\u00a0"), inlineClassName: `time${heat}`, cursorStops: monaco.editor.InjectedTextCursorStops.None });
       const column = model.getLineMaxColumn(t.line);
       const heat = t.percent >= 50 ? " hot" : t.percent >= 10 ? " warm" : "";
       return {
         range: new monaco.Range(t.line, column, t.line, column),
         options: {
           showIfCollapsed: true,
-          // Lines don't break at these spaces.
-          after: { content: `    ${formatTiming(t, functions.includes(t), average)}`.replaceAll(" ", "\u00a0"), inlineClassName: `time${heat}`, cursorStops: monaco.editor.InjectedTextCursorStops.None },
+          // Lines don't break at the spaces inside.
+          before: ghost(formatTiming(t, isFunction, average), heat),
+          ...(old && { after: ghost(old.text, old.heat) }),
         },
       };
     }).concat(hovers) : []);
@@ -167,6 +201,36 @@ async function startDebugUI(editor) {
     revealLine = hottest;
     location.hash = encodeURIComponent(hottest.path);
   }
+  const benchmarkRow = document.getElementById("benchmark");
+  const benchmarkName = document.getElementById("benchmark-name");
+  const baselineSelect = document.getElementById("baseline");
+  choices.benchmarks ??= {};
+  const benchmarkKey = () => argumentsKey() || programInput.value.trim();
+
+  async function showBenchmark() {
+    const { runs, baseline } = await request("/api/benchmark").catch(() => ({ runs: [] }));
+    baselineSelect.replaceChildren(new Option("the run before", ""),
+      ...runs.map((run) => new Option(run.current ? `this run (${run.label})` : run.label, run.id)));
+    baselineSelect.value = baseline ?? "";
+    baselineSelect.disabled = !runs.length;
+  }
+
+  async function changeBenchmark(change) {
+    try {
+      const response = await fetch("/api/benchmark", { method: "PUT", body: JSON.stringify(change) });
+      if (!response.ok) throw new Error(await response.text());
+    } catch (err) {
+      statusText.textContent = statusText.title = err.message;
+      showBenchmark();
+    }
+  }
+  baselineSelect.onchange = () => changeBenchmark({ baseline: baselineSelect.value });
+  benchmarkName.onchange = () => {
+    choices.benchmarks[benchmarkKey()] = benchmarkName.value.trim();
+    save();
+    changeBenchmark({ name: benchmarkName.value.trim() });
+  };
+
   let revealLine = null; // { path, line } to show once that file is open
 
   function revealStop() {
@@ -313,6 +377,12 @@ async function startDebugUI(editor) {
     targetSelect.disabled = state.status !== "idle";
     argumentsInput.hidden = Boolean(selectedTarget()?.test); // tests don't get any
     argumentsInput.disabled = state.status !== "idle";
+    benchmarkName.disabled = state.status !== "idle";
+    if (benchmarkName.dataset.key !== benchmarkKey()) {
+      benchmarkName.dataset.key = benchmarkKey();
+      benchmarkName.value = choices.benchmarks[benchmarkKey()] ?? "";
+    }
+    benchmarkRow.hidden = !state.profiles && !benchmarkName.value;
     if (argumentsInput.dataset.key !== argumentsKey()) {
       argumentsInput.dataset.key = argumentsKey();
       argumentsInput.value = choices.arguments[argumentsKey()] ?? "";
@@ -363,10 +433,14 @@ async function startDebugUI(editor) {
       const isNew = profiles !== null;
       profiles = state.profiles;
       counted = state.counted;
-      if (profiles) showTimes(isNew);
+      if (profiles) {
+        showTimes(isNew);
+        showBenchmark();
+      }
     } else if (state.counted !== counted) { // the same profile, now with the calls
       counted = state.counted;
       showTimes();
+      showBenchmark();
     }
 
     if (state.status === "running") { // keep the old variables until the next stop
@@ -472,7 +546,7 @@ async function startDebugUI(editor) {
     try {
       const response = await fetch("/api/profile", {
         method: "POST",
-        body: JSON.stringify({ target: selectedTarget(), program, arguments: argumentsInput.value }),
+        body: JSON.stringify({ target: selectedTarget(), program, arguments: argumentsInput.value, benchmark: benchmarkName.value }),
       });
       if (!response.ok) throw new Error(await response.text());
     } catch (err) {

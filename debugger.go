@@ -35,7 +35,7 @@ type debugState struct {
 	WaitingInput bool   `json:"waitingInput"` // the program is reading stdin
 	Language     string `json:"language"`     // of the last program, or a guess from the folder
 
-	Counted   int  `json:"counted"`   // how many of the profiles also got the number of calls
+	Counted   int  `json:"counted"`   // goes up when the counts of the profile arrive, or what it is compared with changes
 	CanRepeat bool `json:"canRepeat"` // the last profile was too short, but repeating can help
 	Profiles  int  `json:"profiles"`  // how many there were, so a higher number means a new one
 

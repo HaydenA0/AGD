@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"debug/dwarf"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -227,4 +228,29 @@ func (z *symbolizer) function(entry *dwarf.Entry) function {
 // lines. The body of an async function has such a name too, but is a function.
 func (f function) isClosure() bool {
 	return strings.HasPrefix(f.name, "{closure") || strings.HasPrefix(f.name, "{{closure")
+}
+
+// producers returns the compilers of the folder's code, with the options that
+// they recorded.
+func (d *debugInfo) producers(folder string) []string {
+	var found []string
+	for units := d.Reader(); ; units.SkipChildren() {
+		entry, err := units.Next()
+		if err != nil || entry == nil {
+			break
+		}
+		from, _ := entry.Val(dwarf.AttrCompDir).(string)
+		name, _ := entry.Val(dwarf.AttrName).(string)
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(from, name)
+		}
+		if local, err := filepath.Rel(folder, name); err != nil || !filepath.IsLocal(local) {
+			continue
+		}
+		if producer, _ := entry.Val(dwarf.AttrProducer).(string); producer != "" && !slices.Contains(found, producer) {
+			found = append(found, producer)
+		}
+	}
+	slices.Sort(found)
+	return found
 }

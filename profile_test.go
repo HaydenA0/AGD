@@ -83,7 +83,7 @@ func TestProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := dbg.startProfile("", &targets[0], []string{"60000000"}); err != nil {
+	if err := dbg.startProfile("", &targets[0], []string{"60000000"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := dbg.start("anything", nil, false); err != errBusy {
@@ -148,7 +148,7 @@ int main(void) {
     work(1000);
 }
 `, "gcc", "-g", "-O2", "-fomit-frame-pointer")
-	if err := dbg.startProfile("prog", nil, nil); err != nil {
+	if err := dbg.startProfile("prog", nil, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	wait := func(what string, ready func(debugState) bool) {
@@ -192,7 +192,7 @@ func TestProfileFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := dbg.startProfile("", &targets[0], nil); err != nil {
+	if err := dbg.startProfile("", &targets[0], nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if state := waitFor(t, dbg, "idle"); !strings.HasPrefix(state.Message, "Exited with code 3. Ran ") || state.CanRepeat {
@@ -201,13 +201,13 @@ func TestProfileFailures(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dbg.folder, "src", "main.rs"), []byte("fn main() { x }"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := dbg.startProfile("", &targets[0], nil); err != nil {
+	if err := dbg.startProfile("", &targets[0], nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if state := waitFor(t, dbg, "idle"); state.Message != "Build failed" || !strings.Contains(state.Output, "cannot find value") {
 		t.Errorf("broken: %q, %q", state.Message, state.Output)
 	}
-	if err := dbg.startProfile("missing", nil, nil); err == nil {
+	if err := dbg.startProfile("missing", nil, nil, ""); err == nil {
 		t.Error("a missing program gave no error")
 	}
 }
@@ -265,7 +265,7 @@ int main(void) {
 	if err := dbg.repeatProfile(); err == nil {
 		t.Error("repeating nothing gave no error")
 	}
-	if err := dbg.startProfile("prog", nil, nil); err != nil {
+	if err := dbg.startProfile("prog", nil, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	for !dbg.snapshot().WaitingInput {
@@ -314,7 +314,7 @@ int main(void) {
   return access("stop", F_OK) == 0;
 }
 `, "gcc", "-g", "-O1")
-	if err := dbg.startProfile("prog", nil, nil); err != nil {
+	if err := dbg.startProfile("prog", nil, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if state := waitFor(t, dbg, "idle"); !state.CanRepeat {
@@ -405,7 +405,7 @@ fn main() {
 	binary := targets[slices.IndexFunc(targets, func(t target) bool { return t.Kind == "bin" })]
 	profile := func() debugState {
 		t.Helper()
-		if err := dbg.startProfile("", &binary, nil); err != nil {
+		if err := dbg.startProfile("", &binary, nil, ""); err != nil {
 			t.Fatal(err)
 		}
 		for !dbg.snapshot().WaitingInput {
@@ -423,7 +423,7 @@ fn main() {
 		return waitFor(t, dbg, "idle")
 	}
 	state := profile()
-	if state.Counted != 2 || strings.Contains(state.Message, "not counted") {
+	if state.Counted != 3 || strings.Contains(state.Message, "not counted") {
 		t.Fatalf("%+v", state)
 	}
 	if n := strings.Count(state.Output, "ran "); n != 1 {
@@ -461,7 +461,7 @@ fn main() {
 	if left, _ := filepath.Glob(filepath.Join(dbg.folder, "*.profraw")); left != nil {
 		t.Error(left)
 	}
-	if state := profile(); state.Counted != 4 { // everything is built already
+	if state := profile(); state.Counted != 6 { // everything is built already
 		t.Errorf("%+v", state)
 	}
 }
@@ -533,7 +533,7 @@ func TestAllocations(t *testing.T) {
 	defer root.Close()
 	profile := func() fileProfile {
 		t.Helper()
-		if err := dbg.startProfile("", &targets[0], nil); err != nil {
+		if err := dbg.startProfile("", &targets[0], nil, ""); err != nil {
 			t.Fatal(err)
 		}
 		if state := waitFor(t, dbg, "idle"); strings.Contains(state.Message, "not counted") {
@@ -602,7 +602,7 @@ int main(void) {
   return 0;
 }
 `, "gcc", "-g", "-O2")
-	if err := dbg.startProfile("prog", nil, nil); err != nil {
+	if err := dbg.startProfile("prog", nil, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	state := waitFor(t, dbg, "idle")
@@ -646,11 +646,11 @@ fn main() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := dbg.startProfile("", &targets[0], nil); err != nil {
+	if err := dbg.startProfile("", &targets[0], nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	state := waitFor(t, dbg, "idle")
-	if !strings.Contains(state.Message, "allocations were not counted: this program has its own allocator") || state.Counted != 1 {
+	if !strings.Contains(state.Message, "allocations were not counted: this program has its own allocator") || state.Counted != 2 {
 		t.Errorf("%+v", state)
 	}
 }

@@ -89,12 +89,13 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 			Program   string  `json:"program"`
 			Arguments string  `json:"arguments"`
 			Target    *target `json:"target"`
+			Benchmark string  `json:"benchmark"`
 		}
 		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
 		if err == nil {
 			var arguments []string
 			if arguments, err = splitArguments(body.Arguments); err == nil {
-				err = dbg.startProfile(body.Program, body.Target, arguments)
+				err = dbg.startProfile(body.Program, body.Target, arguments, strings.TrimSpace(body.Benchmark))
 			}
 		}
 		if err != nil {
@@ -105,6 +106,25 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		if err := dbg.repeatProfile(); err != nil {
 			fail(w, err)
 		}
+	})
+	mux.HandleFunc("GET /api/benchmark", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(dbg.benchmark())
+	})
+	mux.HandleFunc("PUT /api/benchmark", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name     *string `json:"name"`
+			Baseline *string `json:"baseline"`
+		}
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		if err == nil {
+			err = dbg.changeBenchmark(root, body.Name, body.Baseline)
+		}
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		dbg.update(func(*debugState) {})
 	})
 	mux.HandleFunc("GET /api/profile", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

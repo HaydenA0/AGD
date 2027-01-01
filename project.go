@@ -119,20 +119,7 @@ func (d *debugger) saveProject(root *os.Root, lines map[string][]int, choices js
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	// Renaming keeps the old file if writing fails halfway.
-	file, err := os.CreateTemp(filepath.Dir(path), "new-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	_, err = file.Write(data)
-	if err := errors.Join(err, file.Close()); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), path)
+	return writePrivate(path, data)
 }
 
 // splitArguments splits a line into arguments like a shell does. Only spaces,

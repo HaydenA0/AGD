@@ -26,6 +26,7 @@ func (a allocations) plus(b allocations) allocations {
 
 type allocationCounts struct {
 	functions, lines map[sourceLine]allocations
+	total            allocations // also outside of the folder's code
 }
 
 // countAllocations runs the program once more, with a library that counts every
@@ -59,8 +60,9 @@ func (d *debugger) countAllocations(ctx context.Context, program string, how lau
 	}
 	u.complete = true // the program is gone
 	places := findPlaces(u, d.folder, addresses)
-	counts := &allocationCounts{map[sourceLine]allocations{}, map[sourceLine]allocations{}}
+	counts := &allocationCounts{functions: map[sourceLine]allocations{}, lines: map[sourceLine]allocations{}}
 	for _, s := range stacks {
+		counts.total = counts.total.plus(s.allocations)
 		places.visit(s.callers, func(_ int, k sourceLine, _ string) {
 			counts.functions[k] = counts.functions[k].plus(s.allocations)
 		}, func(_ int, k sourceLine, _ bool) {
