@@ -109,6 +109,10 @@ type session struct {
 	separated bool          // separateUsize was applied
 	refTypes  map[int]typed // variablesReference -> the variable, at this stop
 	refStop   int           // the stop that refTypes belongs to
+	// Which variables led to a heap block, by its address, see newerOwner
+	heldBefore, heldNow map[uint64][]string
+	ownersStop          int // the stop that heldNow belongs to
+	lost                map[lostValue]ownership
 
 	tracker  string // the library that tracks memory, or empty
 	reported bool   // the leaks were printed; only used by run

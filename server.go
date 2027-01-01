@@ -215,6 +215,15 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 			fail(w, err)
 		}
 	})
+	mux.HandleFunc("GET /api/debug/owners", func(w http.ResponseWriter, r *http.Request) {
+		owners, err := dbg.owners()
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(owners)
+	})
 	mux.HandleFunc("GET /api/debug/map", func(w http.ResponseWriter, r *http.Request) {
 		memoryMap, err := dbg.memoryMap()
 		if err != nil {

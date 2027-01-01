@@ -267,6 +267,21 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 #variables .changed .current::before { content: "→ "; }
 #variables .changed .current { color: #ffc34d; font-weight: 600; }
 #variables .added .current { color: #6fd08c; font-weight: 600; }
+
+/* Who owns what. --owner is the color of the owner. */
+#variables tr[data-role] td:first-child { box-shadow: inset 3px 0 var(--owner); }
+#variables tr:is([data-role="borrow"], [data-role="borrowMut"], [data-role="weak"]) td:first-child { box-shadow: none; background-image: repeating-linear-gradient(var(--owner) 0 4px, transparent 4px 7px); background-size: 3px 100%; background-repeat: no-repeat; }
+#variables tr[data-role] .name { color: var(--owner); }
+#variables tr[data-role="owner"] .name, #variables tr[data-role="shared"] .name { font-weight: 600; }
+#variables tr[data-role="moved"] :is(.name, .current) { color: #909090; font-weight: 400; text-decoration: line-through; }
+#variables tr.related td { background-color: color-mix(in srgb, var(--owner) 18%, transparent); }
+#variables .tag { display: inline-flex; flex: none; gap: 5px; align-items: center; margin-right: 1ch; padding: 0 6px; border: 1px solid var(--owner); border-radius: 9px; color: var(--owner); font-size: 0.9em; line-height: 1.35; white-space: pre; }
+#variables [data-role="borrowMut"] .tag { background: var(--owner); color: #1e1e1e; font-weight: 600; }
+#variables .value span.pips { display: inline-flex; gap: 3px; overflow: visible; }
+#variables .pip { width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; background: var(--owner); }
+#variables .pip.weak { border: 1.5px solid var(--owner); background: none; }
+#variables { position: relative; }
+.owner-dot { position: absolute; top: 0; left: 0; z-index: 2; width: 10px; height: 10px; border-radius: 50%; box-shadow: 0 0 8px currentColor; background: currentColor; pointer-events: none; }
 #variables .leaving { opacity: 0; transition: opacity 0.4s; }
 
 /* Widgets and decorations inside Monaco. */

@@ -50,7 +50,7 @@ func (d *debugger) graph(o graphOptions) (json.RawMessage, error) {
 	return result, err
 }
 
-// query calls a function of graph.py or map.py and decodes what it returns into result.
+// query calls a function of graph.py, map.py or owners.py and decodes what it returns into result.
 func (d *debugger) query(s *session, function string, options map[string]any, result any) error {
 	d.mu.Lock()
 	thread := s.thread
@@ -59,7 +59,7 @@ func (d *debugger) query(s *session, function string, options map[string]any, re
 	s.graphMu.Lock()
 	defer s.graphMu.Unlock()
 	if !s.graphLoaded {
-		if err := s.script(fmt.Sprintf("exec(bytes.fromhex('%x%x').decode(), globals())", graphScript, mapScript)); err != nil {
+		if err := s.script(fmt.Sprintf("exec(bytes.fromhex('%x%x%x').decode(), globals())", graphScript, mapScript, ownersScript)); err != nil {
 			return err
 		}
 		s.graphLoaded = true

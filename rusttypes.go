@@ -3,6 +3,7 @@ package main
 import (
 	"debug/dwarf"
 	"debug/elf"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"regexp"
@@ -26,12 +27,25 @@ type rustType struct {
 	count   int64        // of an array
 	members []rustMember
 	params  []dwarf.Offset // generic ones
+	size    int64          // 0 if it isn't known
+
+	// Of an enum. The number at discriminant says which variant a value is.
+	discriminant     *rustMember
+	discriminantSize int64
+	variants         []rustVariant
+	leads            *bool // see rustTypes.leads
+}
+
+type rustVariant struct {
+	rustMember
+	number *int64 // nil for the one with all other numbers
 }
 
 type rustMember struct {
 	name    string
 	variant string // of an enum, if the member belongs to one
 	kind    dwarf.Offset
+	offset  int64
 }
 
 // typed is a value whose type is known.
@@ -77,6 +91,10 @@ func (r *rustTypes) load(offset dwarf.Offset) *rustType {
 	t.tag = entry.Tag
 	t.name, _ = entry.Val(dwarf.AttrName).(string)
 	t.target, _ = entry.Val(dwarf.AttrType).(dwarf.Offset)
+	t.size, _ = entry.Val(dwarf.AttrByteSize).(int64)
+	if t.tag == dwarf.TagPointerType {
+		t.size = 8
+	}
 	if entry.Children {
 		r.loadMembers(reader, t, "")
 	}
@@ -94,14 +112,21 @@ func (r *rustTypes) loadMembers(reader *dwarf.Reader, t *rustType, variant strin
 		kind, _ := entry.Val(dwarf.AttrType).(dwarf.Offset)
 		switch entry.Tag {
 		case dwarf.TagMember:
+			offset, _ := entry.Val(dwarf.AttrDataMemberLoc).(int64)
 			if variant == "" {
-				t.members = append(t.members, rustMember{name: name, kind: kind})
+				t.members = append(t.members, rustMember{name: name, kind: kind, offset: offset})
 				break
+			}
+			if n := len(t.variants); n > 0 && name != "" {
+				t.variants[n-1].rustMember = rustMember{name, name, kind, offset}
+			} else if name == "" {
+				t.discriminant = &rustMember{kind: kind, offset: offset}
+				t.discriminantSize = r.load(kind).size
 			}
 			// A variant has one member, a struct with its fields.
 			if entry.Val(dwarf.AttrName) != nil {
 				for _, m := range r.load(kind).members {
-					t.members = append(t.members, rustMember{m.name, name, m.kind})
+					t.members = append(t.members, rustMember{m.name, name, m.kind, offset + m.offset})
 				}
 			}
 		case dwarf.TagTemplateTypeParameter:
@@ -109,6 +134,13 @@ func (r *rustTypes) loadMembers(reader *dwarf.Reader, t *rustType, variant strin
 		case dwarf.TagSubrangeType:
 			t.count, _ = entry.Val(dwarf.AttrCount).(int64)
 		case dwarf.TagVariantPart, dwarf.TagVariant:
+			if entry.Tag == dwarf.TagVariant {
+				v := rustVariant{}
+				if number, ok := entry.Val(dwarf.AttrDiscrValue).(int64); ok {
+					v.number = &number
+				}
+				t.variants = append(t.variants, v)
+			}
 			if entry.Children {
 				r.loadMembers(reader, t, "variant")
 				continue
@@ -129,10 +161,88 @@ func (r *rustTypes) fullName(offset dwarf.Offset) string {
 	return t.name
 }
 
+// size returns how many bytes a value takes, or 0 if that isn't known.
+func (r *rustTypes) size(offset dwarf.Offset) int64 {
+	t := r.load(offset)
+	if t.tag == dwarf.TagArrayType {
+		return t.count * r.size(t.target)
+	}
+	return t.size
+}
+
+// leads reports whether a value can have a pointer in it.
+func (r *rustTypes) leads(offset dwarf.Offset) bool {
+	t := r.load(offset)
+	if t.leads == nil {
+		leads := t.tag == dwarf.TagPointerType
+		t.leads = &leads // ends recursive types
+		if t.tag == dwarf.TagArrayType {
+			leads = r.leads(t.target)
+		}
+		for _, m := range t.members {
+			leads = leads || r.leads(m.kind)
+		}
+	}
+	return *t.leads
+}
+
+// active returns the variant that a value of an enum is, or nil.
+func (t *rustType) active(data []byte) *rustVariant {
+	var other *rustVariant
+	for i, v := range t.variants {
+		if v.number == nil {
+			other = &t.variants[i]
+		}
+	}
+	if t.discriminant == nil {
+		return other
+	}
+	at := t.discriminant.offset
+	size := t.discriminantSize
+	if at < 0 || size > 8 || at+size > int64(len(data)) {
+		return nil
+	}
+	var bytes [8]byte
+	copy(bytes[:], data[at:at+size])
+	number := int64(binary.LittleEndian.Uint64(bytes[:]))
+	shift := 64 - 8*size
+	for i, v := range t.variants {
+		// Small numbers can be written with or without a sign.
+		if v.number != nil && *v.number<<shift == number<<shift {
+			return &t.variants[i]
+		}
+	}
+	return other
+}
+
+// inProgram reports whether the address is in the program's file, like that of
+// a string literal or a static.
+func (r *rustTypes) inProgram(address uint64) bool {
+	return slices.ContainsFunc(r.data.file.Progs, func(p *elf.Prog) bool {
+		return p.Type == elf.PT_LOAD && address-r.bias >= p.Vaddr && address-r.bias < p.Vaddr+p.Memsz
+	})
+}
+
+type rustLocal struct {
+	name string
+	kind dwarf.Offset
+	line int64 // of the declaration
+}
+
 // locals returns the types of the variables that exist at an address, with the
+// innermost block first.
+func (r *rustTypes) locals(address uint64, function string) map[string][]dwarf.Offset {
+	found := map[string][]dwarf.Offset{}
+	for _, l := range r.localsInOrder(address, function) {
+		found[l.name] = append(found[l.name], l.kind)
+	}
+	return found
+}
+
+// localsInOrder returns the variables that exist at an address, with the
 // innermost block first. function is the name of the call, to tell it apart
 // from the functions that were inlined into it.
-func (r *rustTypes) locals(address uint64, function string) map[string][]dwarf.Offset {
+func (r *rustTypes) localsInOrder(address uint64, function string) []rustLocal {
 	pc := address - r.bias
 	reader := r.data.Reader()
 	if _, err := reader.SeekPC(pc); err != nil {
@@ -142,8 +252,7 @@ func (r *rustTypes) locals(address uint64, function string) map[string][]dwarf.O
 	type scope struct {
 		function string
 		depth    int
-		names    []string
-		kinds    []dwarf.Offset
+		locals   []rustLocal
 	}
 	var scopes []scope // that contain the address, from the outermost one on
 	depth := 0
@@ -178,10 +287,10 @@ func (r *rustTypes) locals(address uint64, function string) map[string][]dwarf.O
 		case dwarf.TagVariable, dwarf.TagFormalParameter:
 			name, _ := r.inherited(entry, dwarf.AttrName).(string)
 			kind, _ := r.inherited(entry, dwarf.AttrType).(dwarf.Offset)
+			line, _ := r.inherited(entry, dwarf.AttrDeclLine).(int64)
 			for i := len(scopes) - 1; i >= 0 && name != ""; i-- {
 				if scopes[i].depth == depth {
-					scopes[i].names = append(scopes[i].names, name)
-					scopes[i].kinds = append(scopes[i].kinds, kind)
+					scopes[i].locals = append(scopes[i].locals, rustLocal{name, kind, line})
 				}
 			}
 		}
@@ -189,7 +298,7 @@ func (r *rustTypes) locals(address uint64, function string) map[string][]dwarf.O
 			depth++
 		}
 	}
-	found := map[string][]dwarf.Offset{}
+	var found []rustLocal
 	for _, exact := range []bool{true, false} {
 		for _, s := range slices.Backward(scopes) {
 			base, _, _ := strings.Cut(s.function, "<")
@@ -197,9 +306,7 @@ func (r *rustTypes) locals(address uint64, function string) map[string][]dwarf.O
 			if (base == wanted) != exact {
 				continue
 			}
-			for i, name := range s.names {
-				found[name] = append(found[name], s.kinds[i])
-			}
+			found = append(found, s.locals...)
 		}
 	}
 	return found
