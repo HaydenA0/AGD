@@ -73,11 +73,13 @@ async function startDebugUI(editor) {
   const times = editor.createDecorationsCollection(); // of the profile
   const profileButton = document.getElementById("profile");
   const repeatButton = document.getElementById("repeat");
+  setUpDefinitions(editor, (text) => { statusText.textContent = statusText.title = text ?? state.message ?? ""; }, () => {});
   let profiles = null; // state.profiles of the one on screen
   let counted = 0;
 
   function modelPath() {
-    return editor.getModel()?.uri.path.slice(1);
+    const uri = editor.getModel()?.uri;
+    return uri?.scheme === "agd" ? uri.path.slice(1) : undefined; // others are only for reading
   }
 
   function draw() {
@@ -274,7 +276,7 @@ async function startDebugUI(editor) {
     times.clear();
     if (!editor.getModel()) return;
     if (profiles) showTimes();
-    if (revealLine?.path === modelPath()) {
+    if (revealLine && revealLine.path === modelPath()) {
       editor.revealLineInCenter(revealLine.line);
       revealLine = null;
     }

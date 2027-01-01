@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,6 +42,44 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		panic(err)
 	}
 	mux := http.NewServeMux()
+	reply := func(w http.ResponseWriter, value any, err error) {
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(value)
+	}
+	mux.HandleFunc("POST /api/definition", func(w http.ResponseWriter, r *http.Request) {
+		var at codePosition
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&at); err != nil {
+			fail(w, err)
+			return
+		}
+		found, err := dbg.navigator.definition(r.Context(), at)
+		reply(w, found, err)
+	})
+	// Files outside of the folder, only if they had a definition.
+	mux.HandleFunc("GET /api/outside", func(w http.ResponseWriter, r *http.Request) {
+		file := r.URL.Query().Get("path")
+		if !dbg.navigator.isOutside(file) {
+			fail(w, fs.ErrPermission)
+			return
+		}
+		folder, err := os.OpenRoot(filepath.Dir(file))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		defer folder.Close()
+		data, err := readFile(folder, filepath.Base(file))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Write(data)
+	})
 	mux.Handle("GET /", http.FileServerFS(web))
 	mux.HandleFunc("GET /api/dir", func(w http.ResponseWriter, r *http.Request) {
 		entries, err := listDir(root, queryPath(r))
@@ -365,7 +404,7 @@ var (
 func fail(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errNoDefinition):
 		status = http.StatusNotFound
 	case errors.Is(err, fs.ErrPermission):
 		status = http.StatusForbidden

@@ -331,3 +331,7 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 
 .changed-lines { background: #2f5d3a; animation: changed-lines 1.5s ease-in forwards; }
 @keyframes changed-lines { to { background: transparent; } }
+
+#back { flex: none; padding: 3px 8px; border: 1px solid #3c3c3c; background: #3c3c3c; color: inherit; font: inherit; cursor: pointer; }
+#back[hidden] { display: none; }
+.found-line { background: #264f78; animation: changed-lines 1.5s ease-in forwards; }

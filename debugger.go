@@ -82,6 +82,8 @@ type debugger struct {
 	folder  string // absolute, without symlinks, to match paths in debug info
 	command string // the debug adapter
 
+	navigator *navigator
+
 	mu       sync.Mutex
 	state    debugState
 	session  *session
@@ -153,10 +155,11 @@ func newDebugger(folder, command string) (*debugger, error) {
 		return nil, err
 	}
 	return &debugger{
-		folder:   folder,
-		command:  command,
-		state:    debugState{Status: "idle", Language: folderLanguage(folder)},
-		watchers: map[chan struct{}]bool{},
+		folder:    folder,
+		command:   command,
+		navigator: newNavigator(folder),
+		state:     debugState{Status: "idle", Language: folderLanguage(folder)},
+		watchers:  map[chan struct{}]bool{},
 	}, nil
 }
 

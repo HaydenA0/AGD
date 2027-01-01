@@ -71,7 +71,8 @@ async function openCurrent(editor) {
   let text, version;
   let error;
   try {
-    const response = await api("file", path);
+    // Absolute paths are from definitions outside of the folder.
+    const response = await api(path.startsWith("/") ? "outside" : "file", path);
     version = response.headers.get("ETag");
     text = await response.text();
   } catch (err) {
@@ -81,10 +82,11 @@ async function openCurrent(editor) {
 
   const old = editor.getModel();
   // Monaco picks the language from the file name in the URI.
-  const uri = monaco.Uri.from({ scheme: "agd", path: `/${path}` });
+  const uri = monaco.Uri.from(path.startsWith("/") ? { scheme: "agd-outside", path } : { scheme: "agd", path: `/${path}` });
   openVersion = null;
   editor.setModel(null);
   old?.dispose();
+  monaco.editor.getModel(uri)?.dispose(); // from looking up a definition
   if (error) {
     showPath(`${path}: ${error.message}`, true);
     return;

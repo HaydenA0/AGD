@@ -94,6 +94,7 @@ func start(args []string) error {
 		err = nil
 	}
 	dbg.stop()
+	dbg.navigator.stop()
 	return err
 }
 
