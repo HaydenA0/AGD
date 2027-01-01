@@ -1,0 +1,18 @@
+"use strict";
+
+// How numbers look, in all parts of the page.
+const number = (n) => n.toLocaleString("en-US");
+const many = (n, word) => `${number(n)} ${word}${n === 1 ? "" : "s"}`;
+const formatBytes = (n) => n < 1000 ? many(n, "byte") : n < 1e6 ? `${(n / 1e3).toPrecision(3)} KB` : n < 1e9 ? `${(n / 1e6).toPrecision(3)} MB` : `${number(Math.round(n / 1e8) / 10)} GB`;
+
+// Only the average of many runs is exact enough for microseconds.
+function formatMs(ms, average) {
+  const us = ms * 1000;
+  return ms >= 10000 ? `${(ms / 1000).toFixed(1)} s` : ms >= 1000 ? `${(ms / 1000).toFixed(2)} s`
+    : ms >= 10 || !average ? `${Math.round(ms)} ms` : us >= 10 ? `${Math.round(us)} µs` : us >= 0.1 ? `${us.toFixed(1)} µs` : "<0.1 µs";
+}
+
+function formatEach(ms) {
+  const ns = ms * 1e6;
+  return ns >= 1e9 ? `${(ns / 1e9).toPrecision(3)} s` : ns >= 1e6 ? `${(ns / 1e6).toPrecision(3)} ms` : ns >= 1000 ? `${(ns / 1000).toPrecision(3)} µs` : `${ns >= 10 ? Math.round(ns) : ns.toFixed(1)} ns`;
+}

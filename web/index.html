@@ -18,6 +18,7 @@
       <input id="arguments" aria-label="Arguments for the program" placeholder="Arguments" title="Arguments for the program. Use quotes around ones with spaces." spellcheck="false" autocomplete="off">
       <button id="run">Run</button>
       <button id="profile" type="button" title="Shows the time of each function and hot line. The program runs again to count its allocations, and a Rust program once more to count its calls.">Profile</button>
+      <button id="show-history" type="button" aria-pressed="false" title="All saved profiles of this folder, and two of them compared">History</button>
       <button id="next" type="button" disabled title="Run this line and stop at the next one">Next line</button>
       <button id="step-in" type="button" disabled title="Go inside the function called on this line">Step inside</button>
       <button id="step-out" type="button" disabled title="Run until the current function returns">Step out</button>
@@ -51,6 +52,14 @@
       </label>
     </div>
     <div id="editor"></div>
+    <div id="history" hidden>
+      <div class="history-bar">
+        <label>Benchmark <select id="history-benchmark"></select></label>
+        <button id="close-history" type="button">Close</button>
+      </div>
+      <div class="history-runs"><table id="history-runs"></table></div>
+      <div id="history-result"></div>
+    </div>
     <div id="view-divider" hidden></div>
     <div id="memory-view" class="view" hidden></div>
     <div id="graph-view" class="view" hidden></div>
@@ -71,7 +80,9 @@
   </aside>
   <script src="monaco/loader.js"></script>
   <script src="app.js"></script>
+  <script src="format.js"></script>
   <script src="definition.js"></script>
+  <script src="history.js"></script>
   <script src="variables.js"></script>
   <script src="lookup.js"></script>
   <script src="graph.js"></script>

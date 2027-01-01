@@ -73,7 +73,8 @@ async function startDebugUI(editor) {
   const times = editor.createDecorationsCollection(); // of the profile
   const profileButton = document.getElementById("profile");
   const repeatButton = document.getElementById("repeat");
-  setUpDefinitions(editor, (text) => { statusText.textContent = statusText.title = text ?? state.message ?? ""; }, () => {});
+  const jump = setUpDefinitions(editor, (text) => { statusText.textContent = statusText.title = text ?? state.message ?? ""; }, () => history.close());
+  const history = createHistory(jump);
   let profiles = null; // state.profiles of the one on screen
   let counted = 0;
 
@@ -100,17 +101,6 @@ async function startDebugUI(editor) {
     }
     decorations.set(path ? marks : []);
     continueButton.textContent = skipTarget ? `Skip to line ${skipTarget.line}` : "Continue";
-  }
-
-  const number = (n) => n.toLocaleString("en-US");
-  const many = (n, word) => `${number(n)} ${word}${n === 1 ? "" : "s"}`;
-  const formatBytes = (n) => n < 1000 ? many(n, "byte") : n < 1e6 ? `${(n / 1e3).toPrecision(3)} KB` : n < 1e9 ? `${(n / 1e6).toPrecision(3)} MB` : `${number(Math.round(n / 1e8) / 10)} GB`;
-
-  // Only the average of many runs is exact enough for microseconds.
-  function formatMs(ms, average) {
-    const us = ms * 1000;
-    return ms >= 10000 ? `${(ms / 1000).toFixed(1)} s` : ms >= 1000 ? `${(ms / 1000).toFixed(2)} s`
-      : ms >= 10 || !average ? `${Math.round(ms)} ms` : us >= 10 ? `${Math.round(us)} µs` : us >= 0.1 ? `${us.toFixed(1)} µs` : "<0.1 µs";
   }
 
   // The text behind a line. Functions also have the calls and allocations.
@@ -140,11 +130,6 @@ async function startDebugUI(editor) {
       ? ` (${formatEach(before.ms / before.calls)} per call, now ${formatEach(ms / calls)})` : "";
     const change = before.change || (before.allocationsKnown && differs(newCount, oldCount) ? Math.sign(newCount - oldCount) : 0);
     return { text: `was ${parts.join(", ")}${each}`, heat: change < 0 ? " better" : change > 0 ? " worse" : "" };
-  }
-
-  function formatEach(ms) {
-    const ns = ms * 1e6;
-    return ns >= 1e9 ? `${(ns / 1e9).toPrecision(3)} s` : ns >= 1e6 ? `${(ns / 1e6).toPrecision(3)} ms` : ns >= 1000 ? `${(ns / 1000).toPrecision(3)} µs` : `${ns >= 10 ? Math.round(ns) : ns.toFixed(1)} ns`;
   }
 
   // Everything about a line, for when the mouse is over it.
@@ -455,11 +440,13 @@ async function startDebugUI(editor) {
       if (profiles) {
         showTimes(isNew);
         showBenchmark();
+        history.reload();
       }
     } else if (state.counted !== counted) { // the same profile, now with the calls
       counted = state.counted;
       showTimes();
       showBenchmark();
+      history.reload();
     }
 
     if (state.status === "running") { // keep the old variables until the next stop
@@ -473,6 +460,7 @@ async function startDebugUI(editor) {
       return;
     }
     if (nextStop !== stop) skipTarget = null;
+    if (nextStop && nextStop !== stop) history.close(); // to show the line
     stop = nextStop;
     depth = state.depth;
     showCalls();

@@ -271,3 +271,44 @@ int main(void) { spin(60000); return 0; }
 		t.Errorf("%+v %+v", got, got.Before)
 	}
 }
+
+func TestIterations(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	info := runInfo{Target: "bin x  x", Arguments: []string{"60"}}
+	line := 0
+	function := func(name, text string, ms float64, calls uint64) savedCode {
+		line++
+		return savedCode{Name: name, Text: text, timing: timing{Line: line, Ms: ms, Samples: int(ms), Calls: calls, IsFunction: true, Allocations: &allocations{Count: calls}}}
+	}
+	save := func(id string, info runInfo, ms float64, functions ...savedCode) {
+		t.Helper()
+		run := &savedRun{ID: id, runInfo: info, Ms: ms, Samples: int(ms), HasCalls: true, Allocations: &allocations{Count: 5}, Files: map[string]savedFile{"a.rs": {Functions: functions}}}
+		if err := saveRun("/project", run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("1", info, 1000, function("same", "s", 300, 1), function("faster", "old", 700, 10), function("gone", "g", 1, 1))
+	save("2", info, 400, function("new", "n", 1, 1), function("same", "s", 290, 1), function("faster", "new", 100, 10))
+	save("3", runInfo{Target: "bin x  x", Name: "other"}, 10)
+	list, err := savedBenchmarks("/project")
+	if err != nil || len(list) != 2 || list[0].Label != "other (x)" || list[1].Label != "x 60" || len(list[1].Runs) != 2 || list[1].Runs[0].Change != -1 || list[1].Runs[1].Change != 0 {
+		t.Fatalf("%+v, %v", list, err)
+	}
+	c, err := compareRuns("/project", list[1].Key, "1", "2")
+	if err != nil || c.Change != -1 || len(c.Different) != 0 || len(c.Functions) != 4 {
+		t.Fatalf("%+v, %v", c, err)
+	}
+	if f := c.Functions[0]; f.Name != "faster" || f.Change != -1 || !f.Edited || f.Before.Text != "old" || f.After.Ms != 100 {
+		t.Errorf("%+v", f)
+	}
+	for _, f := range c.Functions[1:] {
+		if f.Change != 0 || f.Edited || (f.Name == "gone") != (f.After == nil) || (f.Name == "new") != (f.Before == nil) {
+			t.Errorf("%+v", f)
+		}
+	}
+	for _, names := range [][2]string{{"..", "1"}, {list[1].Key, "../" + list[1].Key + "/1"}, {list[1].Key, "9"}} {
+		if _, err := compareRuns("/project", names[0], names[1], "2"); err == nil {
+			t.Errorf("%v gave no error", names)
+		}
+	}
+}

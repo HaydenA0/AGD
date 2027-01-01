@@ -125,6 +125,10 @@ func loadRuns(project string, info *runInfo) ([]*savedRun, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	return loadRunsIn(folder)
+}
+
+func loadRunsIn(folder string) ([]*savedRun, string, error) {
 	entries, err := os.ReadDir(folder)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, "", nil
@@ -530,18 +534,7 @@ func (p *profile) summary(root *os.Root) string {
 		text = strings.Join(parts, "; ") + ". "
 	}
 	text += "Compared with " + before.when() + ". "
-	var different []string
-	for _, d := range []struct {
-		what string
-		is   bool
-	}{
-		{"arguments", !slices.Equal(now.Arguments, before.Arguments)}, {"input", now.Input != before.Input},
-		{"compiler or build options", now.Build != before.Build}, {"processor", now.CPU != before.CPU}, {"exit code", now.Exit != before.Exit},
-	} {
-		if d.is {
-			different = append(different, d.what)
-		}
-	}
+	different := differences(now, before)
 	if len(different) > 0 {
 		text += "Careful, that run had a different " + strings.Join(different, ", ") + ". "
 	}
@@ -712,4 +705,21 @@ func (p *profile) comparable(project string, info runInfo) {
 
 func sortTimings(list []timing) {
 	slices.SortFunc(list, func(a, b timing) int { return cmp.Compare(a.Line, b.Line) })
+}
+
+// differences returns what makes the times of two runs hard to compare.
+func differences(now, before *savedRun) []string {
+	different := []string{}
+	for _, d := range []struct {
+		what string
+		is   bool
+	}{
+		{"arguments", !slices.Equal(now.Arguments, before.Arguments)}, {"input", now.Input != before.Input},
+		{"compiler or build options", now.Build != before.Build}, {"processor", now.CPU != before.CPU}, {"exit code", now.Exit != before.Exit},
+	} {
+		if d.is {
+			different = append(different, d.what)
+		}
+	}
+	return different
 }
