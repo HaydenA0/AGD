@@ -157,6 +157,24 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(v)
 	})
+	mux.HandleFunc("POST /api/debug/graph", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Opened []string `json:"opened"`
+			Closed []string `json:"closed"`
+		}
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		graph, err := dbg.graph(body.Opened, body.Closed)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(graph)
+	})
 	mux.HandleFunc("GET /api/debug/events", func(w http.ResponseWriter, r *http.Request) {
 		streamState(w, r, dbg)
 	})

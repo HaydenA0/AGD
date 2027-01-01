@@ -75,9 +75,5 @@ func (d *debugger) input(line string, end bool) error {
 	// no request for writing to it, but LLDB's Python API can. Hex needs no
 	// quoting, so the line can't be taken for code. It must be
 	// bytes: for a str, LLDB cuts off one byte per non-ASCII character.
-	return s.adapter.request("evaluate", map[string]any{
-		"context": "repl",
-		"expression": fmt.Sprintf(
-			"script lldb.debugger.GetSelectedTarget().GetProcess().PutSTDIN(bytes.fromhex('%x'))", text),
-	}, nil)
+	return s.script(fmt.Sprintf("lldb.debugger.GetSelectedTarget().GetProcess().PutSTDIN(bytes.fromhex('%x'))", text))
 }

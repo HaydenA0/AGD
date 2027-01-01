@@ -87,6 +87,9 @@ type session struct {
 	stopOnce    sync.Once
 	done        chan struct{} // closed when the session has ended
 
+	graphMu     sync.Mutex
+	graphLoaded bool // graph.py is loaded into LLDB, guarded by graphMu
+
 	// Guarded by debugger.mu.
 	frame    int    // the stack frame on screen
 	thread   int    // the thread that stopped

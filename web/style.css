@@ -40,7 +40,10 @@ body {
 #tree button.dir.open::before { content: "▾"; }
 
 main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-#info { display: flex; flex: none; gap: 16px; height: 32px; padding: 8px 12px; }
+#info { display: flex; flex: none; gap: 16px; align-items: center; height: 34px; padding: 0 12px; }
+#views { display: flex; flex: none; gap: 6px; margin-left: auto; }
+#views button { padding: 3px 8px; border: 1px solid #3c3c3c; background: none; color: inherit; font: inherit; cursor: pointer; }
+#views button[aria-pressed="true"] { border-color: #007acc; background: #094771; color: #ffffff; }
 #path, #status { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 #path.error { color: #f48771; }
 #editor { flex: 1; min-height: 0; }
@@ -57,6 +60,52 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #toolbar button { flex: none; cursor: pointer; }
 #toolbar button:disabled { opacity: 0.4; cursor: default; }
 #status { color: #dcdcaa; }
+
+#view-divider { height: 5px; flex: none; background: #3c3c3c; cursor: row-resize; touch-action: none; }
+#view-divider[hidden], .view[hidden] { display: none; }
+#view-divider:hover { background: #007acc; }
+.view { position: relative; flex: none; height: var(--view-height, 55vh); overflow: hidden; }
+#memory-view { padding: 16px; color: #909090; }
+
+#graph-view { cursor: grab; user-select: none; font: 12px monospace; background: #1a1a1c; }
+#graph-view:active { cursor: grabbing; }
+.graph-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+.graph-world svg { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: visible; }
+.graph-world svg > path { fill: none; stroke: #6a8cae; stroke-width: 1.5; transition: d 0.35s ease-out; }
+.graph-world marker path { fill: context-stroke; }
+.graph-world svg > path.changed { stroke: #ffc34d; stroke-width: 2.5; }
+.graph-world svg > path.hovered { stroke: #ffffff; stroke-width: 2.5; }
+.graph-note { position: absolute; left: 12px; bottom: 10px; color: #b0b0b0; white-space: pre-wrap; }
+.graph-fit { position: absolute; top: 8px; right: 8px; padding: 3px 10px; border: 0; background: #3c3c3c; color: inherit; cursor: pointer; }
+.graph-heading { position: absolute; top: 0; color: #909090; font-weight: 600; white-space: nowrap; }
+.graph-stack { position: absolute; top: 0; left: 0; display: flex; flex-direction: column; gap: 12px; width: max-content; }
+.graph-stack .graph-heading { position: static; }
+.graph-call { padding: 8px; border: 1px solid #4a4a50; background: #252526; }
+.graph-call-title { display: flex; justify-content: space-between; gap: 3ch; padding-bottom: 6px; font-weight: 600; }
+
+.graph-box { width: max-content; max-width: 360px; border: 1px solid #4a4a50; background: #2d2d30; }
+.graph-box.variable { width: auto; margin-top: -1px; }
+.graph-box.object { position: absolute; top: 0; left: 0; transition: transform 0.35s ease-out, opacity 0.3s; }
+.graph-box.heap { border-color: #3f7d5a; }
+.graph-box.static { border-color: #7d6a3f; }
+.graph-box.leaving { opacity: 0; }
+.graph-box.added { outline: 2px solid #6fd08c; }
+.graph-box.links { cursor: pointer; }
+.graph-box.links:hover { border-color: #ffffff; }
+.graph-row { display: flex; align-items: baseline; gap: 1.5ch; min-height: 20px; padding: 2px 8px; white-space: nowrap; }
+.graph-row .name { color: #9cdcfe; }
+.graph-box.object .graph-row.title { background: #37373d; }
+.graph-box.object .graph-row.title .name { color: #ffffff; font-weight: 600; }
+.graph-row .value { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+.graph-row .old { margin-left: auto; color: #909090; text-decoration: line-through; }
+.graph-row .old + .value { margin-left: 0; }
+.graph-row .value.pointer { color: #8fb4d9; }
+.graph-row .changed { color: #ffc34d; font-weight: 600; }
+.graph-row .invalid { color: #f48771; }
+.graph-world .unset { color: #808080; font-weight: 400; }
+.graph-row .toggle { margin-left: auto; color: #909090; font-weight: 400; }
+.graph-row .cells { display: flex; flex-wrap: wrap; margin-left: auto; }
+.graph-row .cell { padding: 0 5px; border: 1px solid #4a4a50; margin: 0 0 -1px -1px; }
 
 #divider { width: 5px; flex: none; background: #3c3c3c; cursor: col-resize; touch-action: none; }
 #divider:hover { background: #007acc; }

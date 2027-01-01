@@ -23,6 +23,7 @@ function startDebugUI(editor) {
   const breakpoints = JSON.parse(sessionStorage.getItem("breakpoints") ?? "{}");
   programInput.value = sessionStorage.getItem("program") ?? "";
   const lookup = createLookup(editor);
+  const graph = createGraph(document.getElementById("graph-view"));
   let state = { status: "idle" };
   let stop = 0; // the stop whose variables are on screen, 0 if none
   let depth = 0; // the call whose variables are on screen
@@ -163,8 +164,13 @@ function startDebugUI(editor) {
     stop = nextStop;
     depth = state.depth;
     showCalls();
-    if (stop) variables.show(state);
-    else variables.clear();
+    if (stop) {
+      variables.show(state);
+      graph.show(state);
+    } else {
+      variables.clear();
+      graph.clear();
+    }
     lookup.setActive(stop !== 0);
     draw();
     if (state.path && state.path !== modelPath()) {
@@ -174,17 +180,39 @@ function startDebugUI(editor) {
     }
   }
 
-  // Dragging the divider resizes the right panel.
-  const divider = document.getElementById("divider");
-  divider.onpointerdown = (event) => {
-    event.preventDefault();
-    divider.setPointerCapture(event.pointerId);
-  };
-  divider.onpointermove = (event) => {
-    if (!divider.hasPointerCapture(event.pointerId)) return;
+  function onDrag(divider, move) {
+    divider.onpointerdown = (event) => {
+      event.preventDefault();
+      divider.setPointerCapture(event.pointerId);
+    };
+    divider.onpointermove = (event) => {
+      if (divider.hasPointerCapture(event.pointerId)) move(event);
+    };
+  }
+  onDrag(document.getElementById("divider"), (event) => {
     const width = Math.min(Math.max(window.innerWidth - event.clientX, 150), window.innerWidth * 0.7);
     document.querySelector("aside").style.width = `${width}px`;
-  };
+  });
+
+  // The views open below the code, one at a time.
+  const viewDivider = document.getElementById("view-divider");
+  onDrag(viewDivider, (event) => {
+    const height = Math.min(Math.max(window.innerHeight - event.clientY, 100), window.innerHeight - 180);
+    document.querySelector("main").style.setProperty("--view-height", `${height}px`);
+  });
+  const viewButtons = [...document.querySelectorAll("#views button")];
+  for (const button of viewButtons) {
+    button.onclick = () => {
+      const show = button.getAttribute("aria-pressed") === "false";
+      for (const other of viewButtons) {
+        const pressed = show && other === button;
+        other.setAttribute("aria-pressed", pressed);
+        document.getElementById(other.dataset.view).hidden = !pressed;
+      }
+      viewDivider.hidden = !show;
+      graph.setVisible(show && button.dataset.view === "graph-view");
+    };
+  }
 
   document.getElementById("toolbar").onsubmit = async (event) => {
     event.preventDefault();
@@ -206,6 +234,7 @@ function startDebugUI(editor) {
   async function resume(action, target) {
     for (const button of resumeButtons) button.disabled = true;
     variables.cancel();
+    graph.cancel();
     lookup.cancel();
     try {
       const response = await fetch("/api/debug/resume", {
@@ -215,6 +244,7 @@ function startDebugUI(editor) {
       if (!response.ok) throw new Error(await response.text());
     } catch (err) {
       variables.resumeFailed();
+      graph.resumeFailed();
       lookup.setActive(true);
       for (const button of resumeButtons) button.disabled = state.status !== "stopped";
       statusText.textContent = statusText.title = err.message;

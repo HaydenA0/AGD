@@ -24,8 +24,15 @@
     <div id="info">
       <span id="path"></span>
       <span id="status"></span>
+      <span id="views">
+        <button type="button" aria-pressed="false" data-view="memory-view">Memory Map</button>
+        <button type="button" aria-pressed="false" data-view="graph-view">Structures and links</button>
+      </span>
     </div>
     <div id="editor"></div>
+    <div id="view-divider" hidden></div>
+    <div id="memory-view" class="view" hidden>The memory map isn't built yet.</div>
+    <div id="graph-view" class="view" hidden></div>
   </main>
   <div id="divider"></div>
   <aside>
@@ -45,6 +52,7 @@
   <script src="app.js"></script>
   <script src="variables.js"></script>
   <script src="lookup.js"></script>
+  <script src="graph.js"></script>
   <script src="debug.js"></script>
 </body>
 </html>
