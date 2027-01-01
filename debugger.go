@@ -35,6 +35,7 @@ type debugState struct {
 	WaitingInput bool   `json:"waitingInput"` // the program is reading stdin
 	Language     string `json:"language"`     // of the last program, or a guess from the folder
 
+	Counted   int  `json:"counted"`   // how many of the profiles also got the number of calls
 	CanRepeat bool `json:"canRepeat"` // the last profile was too short, but repeating can help
 	Profiles  int  `json:"profiles"`  // how many there were, so a higher number means a new one
 
@@ -84,8 +85,9 @@ type debugger struct {
 	mu       sync.Mutex
 	state    debugState
 	session  *session
-	build    *building    // before the session of a cargo target
-	profile  *profile     // the last one, or nil
+	build    *building // before the session of a cargo target
+	profile  *profile  // the last one, or nil
+	counted  int
 	again    *profiledRun // the last profile, if it was too short
 	profiles int          // how many there were
 	watchers map[chan struct{}]bool
@@ -175,7 +177,7 @@ func (d *debugger) snapshot() debugState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	state := d.state
-	state.Profiles = d.profiles
+	state.Profiles, state.Counted = d.profiles, d.counted
 	return state
 }
 

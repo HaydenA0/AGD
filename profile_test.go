@@ -1,10 +1,12 @@
 package main
 
 import (
+	"debug/elf"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -343,6 +345,123 @@ int main(void) {
 	time.Sleep(300 * time.Millisecond)
 	dbg.stop()
 	if state := dbg.snapshot(); state.Status != "idle" || state.Message != "Stopped" {
+		t.Errorf("%+v", state)
+	}
+}
+
+func TestCountCalls(t *testing.T) {
+	dbg := cargoProject(t, "Cargo.toml", manifest("counted", "[lib]\nname = \"helper\"\n"), "src/lib.rs", `pub fn twice(x: u64) -> u64 { std::hint::black_box(x * 2) }
+`, "src/main.rs", `use std::hint::black_box;
+use std::io::Read;
+
+fn work(n: u64) -> u64 {
+    (0..n).map(|x| black_box(x * 3)).sum()
+}
+
+#[inline(always)]
+fn inlined(n: u64) -> u64 {
+    if n % 2 == 0 {
+        return work(40_000);
+    }
+    work(20_000)
+}
+
+fn generic<T: Into<u64>>(x: T) -> u64 { work(x.into()) }
+
+fn recursive(depth: u64) -> u64 {
+    if depth == 0 { 0 } else { work(30_000) + recursive(depth - 1) }
+}
+
+fn looping(n: u64) -> u64 {
+    let mut i = 0;
+    while i < n {
+        i += 1;
+        if i % 3 == 0 {
+            continue;
+        }
+        black_box(helper::twice(i));
+    }
+    i
+}
+
+fn main() {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).unwrap();
+    let times: u64 = input.trim().parse().unwrap();
+    let threads: Vec<_> = (0..4).map(|_| std::thread::spawn(move || (0..times).map(inlined).sum::<u64>())).collect();
+    let mut sum: u64 = threads.into_iter().map(|t| t.join().unwrap()).sum();
+    for _ in 0..50 {
+        sum += generic(40_000u32) + generic(50_000u64);
+    }
+    sum += recursive(99) + looping(30_000_000);
+    println!("ran {sum}");
+    std::process::exit(3);
+}
+`)
+	targets, err := cargoTargets(dbg.folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := targets[slices.IndexFunc(targets, func(t target) bool { return t.Kind == "bin" })]
+	profile := func() debugState {
+		t.Helper()
+		if err := dbg.startProfile("", &binary, nil); err != nil {
+			t.Fatal(err)
+		}
+		for !dbg.snapshot().WaitingInput {
+			if dbg.snapshot().Status == "idle" {
+				t.Fatal(dbg.snapshot().Message)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := dbg.input("250", false); err != nil {
+			t.Fatal(err)
+		}
+		if err := dbg.input("", true); err != nil {
+			t.Fatal(err)
+		}
+		return waitFor(t, dbg, "idle")
+	}
+	state := profile()
+	if state.Counted != 1 || strings.Contains(state.Message, "not counted") {
+		t.Fatalf("%+v", state)
+	}
+	if n := strings.Count(state.Output, "ran "); n != 1 {
+		t.Errorf("the output is there %d times: %s", n, state.Output)
+	}
+	root, _ := os.OpenRoot(dbg.folder)
+	defer root.Close()
+	check := func(path string, want map[int]uint64) {
+		t.Helper()
+		got := map[int]uint64{}
+		for _, f := range dbg.profileOf(root, path).Functions {
+			got[f.Line] = f.Calls
+		}
+		for line, calls := range want {
+			if got[line] != calls {
+				t.Errorf("%s:%d: %d calls, want %d (all: %v)", path, line, got[line], calls, got)
+			}
+		}
+	}
+	check("src/main.rs", map[int]uint64{4: 1000 + 100 + 99, 9: 1000, 16: 100, 18: 100, 22: 1, 34: 1})
+	check("src/lib.rs", map[int]uint64{1: 20_000_000})
+
+	// The program without counters is back in its place, and nothing else is left.
+	file, err := elf.Open(filepath.Join(dbg.folder, "target/agd/counted"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file.Section("__llvm_prf_cnts") != nil {
+		t.Error("the program still has counters")
+	}
+	file.Close()
+	if left, _ := filepath.Glob(filepath.Join(dbg.folder, "target/agd/*plain")); left != nil {
+		t.Error(left)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dbg.folder, "*.profraw")); left != nil {
+		t.Error(left)
+	}
+	if state := profile(); state.Counted != 2 { // everything is built already
 		t.Errorf("%+v", state)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -141,23 +142,30 @@ func fixAddresses() (restore func(), err error) {
 
 // runUntilExit runs the command and calls atExit when it is about to end, with
 // all its libraries still loaded. The calling goroutine must be locked to its
-// thread.
-func runUntilExit(cmd *exec.Cmd, atExit func(pid int)) error {
+// thread. Cancelling ctx kills the program.
+func runUntilExit(ctx context.Context, cmd *exec.Cmd, atExit func(pid int)) error {
 	if err := startStopped(cmd); err != nil {
 		return err
 	}
 	pid := cmd.Process.Pid
-	const traceExit = 6 // PTRACE_EVENT_EXIT
-	err := syscall.PtraceSetOptions(pid, 1<<traceExit)
+	stop := context.AfterFunc(ctx, func() { syscall.Kill(-pid, syscall.SIGKILL) })
+	defer stop()
+	const traceExec, traceExit = 4, 6 // PTRACE_EVENT_EXEC and PTRACE_EVENT_EXIT
+	err := syscall.PtraceSetOptions(pid, 1<<traceExec|1<<traceExit)
 	for signal := 0; err == nil; {
 		if err = syscall.PtraceCont(pid, signal); err != nil {
 			break
 		}
 		var status syscall.WaitStatus
-		if _, err = syscall.Wait4(pid, &status, 0, nil); err != nil || !status.Stopped() {
-			break // killed
+		if _, err = syscall.Wait4(pid, &status, 0, nil); err != nil {
+			break
 		}
-		signal = int(status.StopSignal())
+		if !status.Stopped() {
+			return errors.New("the program was killed")
+		}
+		if signal = int(status.StopSignal()); status>>16 != 0 {
+			signal = 0 // not a signal for the program, but news about it
+		}
 		if int(status)>>16 == traceExit {
 			atExit(pid)
 			err = syscall.PtraceDetach(pid)

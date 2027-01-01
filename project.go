@@ -27,6 +27,12 @@ type breakpoint struct {
 // projectFile returns where the project of the folder is kept. That is outside
 // of the folder, so it doesn't show up in version control.
 func projectFile(folder string) (string, error) {
+	state, err := stateFolder()
+	return filepath.Join(state, fmt.Sprintf("%s-%x.json", filepath.Base(folder), sha256.Sum256([]byte(folder)))), err
+}
+
+// stateFolder returns where agd keeps its own files.
+func stateFolder() (string, error) {
 	state := os.Getenv("XDG_STATE_HOME")
 	if !filepath.IsAbs(state) {
 		home, err := os.UserHomeDir()
@@ -35,7 +41,7 @@ func projectFile(folder string) (string, error) {
 		}
 		state = filepath.Join(home, ".local", "state")
 	}
-	return filepath.Join(state, "agd", fmt.Sprintf("%s-%x.json", filepath.Base(folder), sha256.Sum256([]byte(folder)))), nil
+	return filepath.Join(state, "agd"), nil
 }
 
 // loadProject returns the remembered breakpoints, moved along with their

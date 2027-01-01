@@ -61,6 +61,7 @@ async function startDebugUI(editor) {
   const profileButton = document.getElementById("profile");
   const repeatButton = document.getElementById("repeat");
   let profiles = null; // state.profiles of the one on screen
+  let counted = 0;
 
   function modelPath() {
     return editor.getModel()?.uri.path.slice(1);
@@ -87,11 +88,12 @@ async function startDebugUI(editor) {
   }
 
   // Only the average of many runs is exact enough for microseconds.
-  function formatTime({ ms, percent }, average) {
+  function formatTime({ ms, percent, calls }, average) {
     const us = ms * 1000;
     const time = ms >= 10000 ? `${(ms / 1000).toFixed(1)} s` : ms >= 1000 ? `${(ms / 1000).toFixed(2)} s`
       : ms >= 10 || !average ? `${Math.round(ms)} ms` : us >= 10 ? `${Math.round(us)} µs` : us >= 0.1 ? `${us.toFixed(1)} µs` : "<0.1 µs";
-    return `${time} (${percent < 1 ? "<1" : Math.round(percent)}%)`;
+    const count = calls ? ` · ${calls.toLocaleString("en-US")} ${calls === 1 ? "call" : "calls"}` : "";
+    return `${time} (${percent < 1 ? "<1" : Math.round(percent)}%)${count}`;
   }
 
   // Shows the times behind the functions and the hot lines of the open file.
@@ -321,7 +323,11 @@ async function startDebugUI(editor) {
     if (profiles !== state.profiles) {
       const isNew = profiles !== null;
       profiles = state.profiles;
+      counted = state.counted;
       if (profiles) showTimes(isNew);
+    } else if (state.counted !== counted) { // the same profile, now with the calls
+      counted = state.counted;
+      showTimes();
     }
 
     if (state.status === "running") { // keep the old variables until the next stop

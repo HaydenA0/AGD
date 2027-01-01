@@ -17,7 +17,7 @@
       <select id="target" aria-label="Program to build and debug" title="Run builds this with cargo first, then debugs it" hidden></select>
       <input id="arguments" aria-label="Arguments for the program" placeholder="Arguments" title="Arguments for the program. Use quotes around ones with spaces." spellcheck="false" autocomplete="off">
       <button id="run">Run</button>
-      <button id="profile" type="button" title="Run to the end with optimizations, and show in the code where the time goes">Profile</button>
+      <button id="profile" type="button" title="Shows the time of each function and hot line. A Rust program runs twice: once for the times, and once to count the calls.">Profile</button>
       <button id="next" type="button" disabled title="Run this line and stop at the next one">Next line</button>
       <button id="step-in" type="button" disabled title="Go inside the function called on this line">Step inside</button>
       <button id="step-out" type="button" disabled title="Run until the current function returns">Step out</button>

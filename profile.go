@@ -33,6 +33,7 @@ type timing struct {
 	Ms      float64 `json:"ms"`
 	Percent float64 `json:"percent"` // of the program's time
 	Samples int     `json:"samples"`
+	Calls   uint64  `json:"calls,omitempty"` // of a function, in one run; 0 if unknown
 }
 
 // profile is where a program spent its time.
@@ -41,7 +42,9 @@ type profile struct {
 	functions map[string][]timing
 	lines     map[string][]timing
 	hottest   spotInFile
-	runs      int // the times are the average of this many
+	runs      int                // the times are the average of this many
+	calls     callCounts         // nil until they are counted
+	ended     syscall.WaitStatus // how the program did, for a single run
 }
 
 // profiledRun is a program that was profiled, to run it again.
@@ -51,6 +54,7 @@ type profiledRun struct {
 	began   time.Time
 	input   string // what the user typed
 	status  int    // its exit code
+	calls   callCounts
 }
 
 type spotInFile struct {
@@ -119,9 +123,12 @@ func (d *debugger) startProfile(program string, t *target, arguments []string) e
 				d.profile = p
 				d.profiles++
 				if d.again = nil; short {
-					d.again = &profiledRun{program, how, began, b.typed, 0}
+					d.again = &profiledRun{program: program, how: how, began: began, input: b.typed}
 				}
 				d.mu.Unlock()
+				if t != nil {
+					message += d.addCalls(ctx, p, *t, program, how, b.typed)
+				}
 			}
 		} else if ctx.Err() != nil {
 			message = "Stopped"
@@ -133,6 +140,33 @@ func (d *debugger) startProfile(program string, t *target, arguments []string) e
 		close(b.done)
 	}()
 	return nil
+}
+
+// addCalls counts the calls for the profile p that was just made, which is on
+// display already. It returns what to add to the message about the profile.
+func (d *debugger) addCalls(ctx context.Context, p *profile, t target, program string, how launchOptions, input string) string {
+	const without = ". The calls were not counted"
+	if ctx.Err() != nil { // a run to the end could take forever
+		return without
+	}
+	d.update(func(st *debugState) { st.Message = "Counting the calls in a second run. Stop keeps the times" })
+	calls, err := d.countCalls(ctx, t, program, how, input, p.ended)
+	if ctx.Err() != nil {
+		return without
+	}
+	if err != nil {
+		return without + ": " + err.Error()
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	counted := *p
+	counted.calls = calls
+	d.profile = &counted
+	d.counted++
+	if d.again != nil {
+		d.again.calls = calls
+	}
+	return ""
 }
 
 // command returns the program, ready to start in a process group of its own.
@@ -213,6 +247,7 @@ func (d *debugger) measure(ctx context.Context, b *building, program string, how
 
 	d.update(func(st *debugState) { st.Message, st.WaitingInput = "Looking up the source lines", false }) // takes seconds for a huge program
 	p = stacks.profile(u, d.folder, 1)
+	p.ended = usage.Sys().(syscall.WaitStatus)
 	cpu := usage.UserTime() + usage.SystemTime()
 	message = fmt.Sprintf("Ran %s, %s of it on the CPU", duration(max(wall, cpu)), duration(cpu))
 	// The kernel only estimates this part, which takes some time to get right.
@@ -261,7 +296,7 @@ func (d *debugger) repeatProfile() error {
 		}
 		d.mu.Lock()
 		if p != nil {
-			p.began = again.began
+			p.began, p.calls = again.began, again.calls
 			d.profile = p
 			d.profiles++
 		}
@@ -308,11 +343,14 @@ func (d *debugger) measureRepeated(ctx context.Context, again *profiledRun) (*pr
 	u := newUnwinder()
 	defer u.close()
 	cmd := command()
-	err = runUntilExit(cmd, func(pid int) {
+	err = runUntilExit(ctx, cmd, func(pid int) {
 		if u.attach(pid) == nil {
 			u.load()
 		}
 	})
+	if ctx.Err() != nil {
+		return nil, "Stopped", nil
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -588,6 +626,10 @@ func (d *debugger) profileOf(root *os.Root, path string) fileProfile {
 	}
 	if result.Changed = info.ModTime().After(p.began); !result.Changed {
 		result.Functions = append(result.Functions, p.functions[path]...)
+		for i := range result.Functions {
+			f := &result.Functions[i]
+			f.Calls = p.calls[path][f.Line]
+		}
 		result.Lines = append(result.Lines, p.lines[path]...)
 	}
 	return result
