@@ -15,10 +15,15 @@
     <form id="toolbar">
       <input id="program" aria-label="Program to debug" placeholder="Program to debug, e.g. target/debug/app" spellcheck="false" autocomplete="off">
       <button id="run">Run</button>
+      <button id="next" type="button" disabled title="Run this line and stop at the next one">Next line</button>
+      <button id="step-in" type="button" disabled title="Go inside the function called on this line">Step inside</button>
+      <button id="continue" type="button" disabled title="Run to the next breakpoint. To skip to a line instead, click next to its number first.">Continue</button>
       <button id="stop" type="button" disabled>Stop</button>
-      <span id="status"></span>
     </form>
-    <div id="path"></div>
+    <div id="info">
+      <span id="path"></span>
+      <span id="status"></span>
+    </div>
     <div id="editor"></div>
   </main>
   <div id="divider"></div>

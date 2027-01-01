@@ -4,6 +4,9 @@
 function startDebugUI(editor) {
   const programInput = document.getElementById("program");
   const runButton = document.getElementById("run");
+  const nextButton = document.getElementById("next");
+  const stepInButton = document.getElementById("step-in");
+  const continueButton = document.getElementById("continue");
   const stopButton = document.getElementById("stop");
   const statusText = document.getElementById("status");
   const variablesPanel = document.getElementById("variables");
@@ -14,7 +17,13 @@ function startDebugUI(editor) {
   const breakpoints = JSON.parse(sessionStorage.getItem("breakpoints") ?? "{}");
   programInput.value = sessionStorage.getItem("program") ?? "";
   let state = { status: "idle" };
-  let stop = ""; // identifies the stop that is on screen
+  let stop = 0; // the stop whose variables are on screen, 0 if none
+  let skipTarget = null; // { path, line }, the yellow mark
+
+  // Which variables are expanded, and the element counts that were set, so
+  // that they survive a step. Keys are the names from the scope down.
+  const expanded = new Set(["Local"]);
+  const counts = new Map();
 
   const decorations = editor.createDecorationsCollection();
 
@@ -24,10 +33,14 @@ function startDebugUI(editor) {
 
   function draw() {
     const path = modelPath();
-    const marks = (breakpoints[path] ?? []).map((line) => ({
+    const dot = (line, className) => ({
       range: new monaco.Range(line, 1, line, 1),
-      options: { glyphMarginClassName: "breakpoint" },
-    }));
+      options: { glyphMarginClassName: className },
+    });
+    const skipLine = skipTarget && skipTarget.path === path ? skipTarget.line : 0;
+    const marks = (breakpoints[path] ?? []).filter((line) => line !== skipLine)
+      .map((line) => dot(line, "breakpoint"));
+    if (skipLine) marks.push(dot(skipLine, "breakpoint skip-target"));
     if (path && state.status === "stopped" && state.path === path) {
       marks.push({
         range: new monaco.Range(state.line, 1, state.line, 1),
@@ -35,6 +48,7 @@ function startDebugUI(editor) {
       });
     }
     decorations.set(path ? marks : []);
+    continueButton.textContent = skipTarget ? `Skip to line ${skipTarget.line}` : "Continue";
   }
 
   function revealStop() {
@@ -48,6 +62,12 @@ function startDebugUI(editor) {
     const path = modelPath();
     if (!path || ![GUTTER_GLYPH_MARGIN, GUTTER_LINE_NUMBERS].includes(event.target.type)) return;
     const line = event.target.position.lineNumber;
+    if (state.status === "stopped") {
+      const same = skipTarget?.path === path && skipTarget.line === line;
+      skipTarget = same ? null : { path, line };
+      draw();
+      return;
+    }
     const lines = breakpoints[path] ?? [];
     breakpoints[path] = lines.includes(line) ? lines.filter((l) => l !== line) : [...lines, line];
     sessionStorage.setItem("breakpoints", JSON.stringify(breakpoints));
@@ -75,12 +95,13 @@ function startDebugUI(editor) {
     return response.json();
   }
 
-  function showVariables(container, variables) {
+  function showVariables(container, variables, parentKey) {
     container.replaceChildren(...variables.map((v) => {
+      const key = `${parentKey}/${v.name}`;
       if (isPointer(v)) {
-        return group(v.name, v.value, v.type, (children) => showPointer(children, v));
+        return group(key, v.name, v.value, v.type, (children) => showPointer(children, v, key));
       }
-      if (v.variablesReference) return scope(v.name, v.variablesReference, v.value, v.type);
+      if (v.variablesReference) return parent(key, v.name, v.variablesReference, v.value, v.type);
       const leaf = row("div", v.name, v.value, v.type);
       leaf.className = "leaf";
       return leaf;
@@ -96,7 +117,7 @@ function startDebugUI(editor) {
 
   // The length of the array behind a pointer isn't known, so the user sets how
   // many elements to read. Pointers to structs usually point to just one.
-  async function showPointer(container, v) {
+  async function showPointer(container, v, key) {
     const label = document.createElement("label");
     label.className = "count";
     label.title = "The debugger doesn't know the length. Elements past the end of the array are garbage.";
@@ -113,30 +134,37 @@ function startDebugUI(editor) {
         showVariables(list, await fetchVariables("/api/debug/elements", {
           method: "POST",
           body: JSON.stringify({ expr: v.evaluateName, count: Number(input.value) }),
-        }));
+        }), key);
       } catch (err) {
         list.textContent = err.message;
       }
     };
-    input.onchange = load;
+    input.onchange = () => {
+      counts.set(key, input.value);
+      return load();
+    };
     const number = /^(const )?(unsigned |signed )?(char|short|int|long|float|double|_Bool|bool|u?int\d+_t|size_t)( long| int)* \*$/;
-    input.value = number.test(v.type) ? 10 : 1;
+    input.value = counts.get(key) ?? (number.test(v.type) ? 10 : 1);
     await load();
   }
 
-  function scope(name, ref, value, type) {
-    return group(name, value, type, async (children) => {
-      showVariables(children, await fetchVariables(`/api/debug/variables?ref=${ref}`));
+  // A scope, struct, array, etc.
+  function parent(key, name, ref, value, type) {
+    return group(key, name, value, type, async (children) => {
+      showVariables(children, await fetchVariables(`/api/debug/variables?ref=${ref}`), key);
     });
   }
 
   // A row that calls fill(children) the first time it is expanded.
-  function group(name, value, type, fill) {
+  function group(key, name, value, type, fill) {
     const details = document.createElement("details");
     const children = document.createElement("div");
     details.append(row("summary", name, value, type), children);
     let loaded = false;
+    details.open = expanded.has(key); // fires ontoggle
     details.ontoggle = async () => {
+      if (details.open) expanded.add(key);
+      else expanded.delete(key);
       if (!details.open || loaded) return;
       loaded = true;
       try {
@@ -153,20 +181,30 @@ function startDebugUI(editor) {
     state = next;
     runButton.disabled = state.status !== "idle";
     stopButton.disabled = state.status === "idle";
+    for (const button of [nextButton, stepInButton, continueButton]) {
+      button.disabled = state.status !== "stopped";
+    }
+    variablesPanel.classList.toggle("stale", state.status === "running");
     statusText.textContent = statusText.title = state.message;
     if (outputPanel.textContent !== state.output) {
       outputPanel.textContent = state.output;
       outputPanel.scrollTop = outputPanel.scrollHeight;
     }
 
-    // Output can also arrive while stopped. Only a new stop rebuilds the
-    // variables, otherwise expanded ones would collapse.
-    const scopes = state.scopes ?? [];
-    const nextStop = state.status === "stopped" ? JSON.stringify([state.path, state.line, scopes]) : "";
-    if (nextStop === stop) return;
+    if (state.status === "running") { // keep the old variables until the next stop
+      draw();
+      return;
+    }
+    // Output can also arrive while stopped, without a new stop.
+    const nextStop = state.status === "stopped" ? state.stop : 0;
+    if (nextStop === stop) {
+      draw();
+      return;
+    }
     stop = nextStop;
-    variablesPanel.replaceChildren(...scopes.map((s) => scope(s.name, s.variablesReference)));
-    if (variablesPanel.firstChild) variablesPanel.firstChild.open = true;
+    skipTarget = null;
+    const scopes = state.scopes ?? [];
+    variablesPanel.replaceChildren(...scopes.map((s) => parent(s.name, s.name, s.variablesReference)));
     draw();
     if (state.path && state.path !== modelPath()) {
       location.hash = encodeURIComponent(state.path);
@@ -203,6 +241,21 @@ function startDebugUI(editor) {
       runButton.disabled = state.status !== "idle";
     }
   };
+
+  async function resume(action, target) {
+    try {
+      const response = await fetch("/api/debug/resume", {
+        method: "POST",
+        body: JSON.stringify({ action, ...target }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+    } catch (err) {
+      statusText.textContent = statusText.title = err.message;
+    }
+  }
+  nextButton.onclick = () => resume("next");
+  stepInButton.onclick = () => resume("stepIn");
+  continueButton.onclick = () => resume("continue", skipTarget);
   stopButton.onclick = () => fetch("/api/debug/stop", { method: "POST" });
 
   const events = new EventSource("/api/debug/events");

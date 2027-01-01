@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,35 @@ int main(void) {
     struct node *head = &first;
     free(a);
     return head->value;
+}
+`
+
+const stepSource = `#include <stdio.h>
+int twice(int n) {
+    int r = n * 2;
+    return r;
+}
+int main(void) {
+    int total = 0;
+    for (int i = 0; i < 3; i++) {
+        total += twice(i);
+    }
+    printf("%d\n", total);
+    total = twice(total);
+
+    return total;
+}
+`
+
+const rustStepSource = `fn twice(n: i32) -> i32 {
+    n * 2
+}
+fn main() {
+    let v = vec![1, 2];
+    let s = format!("{:?}", v);
+    println!("{}", s);
+    let t = twice(v[1]);
+    println!("{}", t);
 }
 `
 
@@ -192,6 +222,142 @@ func TestPointers(t *testing.T) {
 	if _, err := dbg.elements(a.Expr, maxElements+1); err == nil {
 		t.Error("too large a count was accepted")
 	}
+}
+
+// resumeTo resumes the program and checks the line it stops at.
+func resumeTo(t *testing.T, dbg *debugger, want int, action, target string, line int) debugState {
+	t.Helper()
+	if err := dbg.resume(action, target, line); err != nil {
+		t.Fatalf("%s: %v", action, err)
+	}
+	state := waitFor(t, dbg, "stopped")
+	if state.Line != want {
+		t.Fatalf("%s stopped at %s:%d, want line %d", action, state.Path, state.Line, want)
+	}
+	return state
+}
+
+func TestStepping(t *testing.T) {
+	t.Parallel()
+	dbg := build(t, "main.c", stepSource, "gcc", "-g", "-O0")
+	if err := dbg.start("prog", map[string][]int{"main.c": {9}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, dbg, "stopped")
+	resumeTo(t, dbg, 8, "next", "", 0)
+	resumeTo(t, dbg, 9, "next", "", 0)
+	resumeTo(t, dbg, 3, "stepIn", "", 0)
+	resumeTo(t, dbg, 4, "next", "", 0)
+	resumeTo(t, dbg, 9, "continue", "", 0) // the breakpoint, third time
+
+	// A line without code is refused and the program stays where it is.
+	if err := dbg.resume("continue", "main.c", 99); err == nil {
+		t.Error("skipping to a missing line succeeded")
+	}
+	if state := dbg.snapshot(); state.Status != "stopped" || state.Line != 9 {
+		t.Errorf("after a refused skip: %+v", state)
+	}
+	resumeTo(t, dbg, 11, "continue", "main.c", 11)
+	resumeTo(t, dbg, 12, "stepIn", "", 0) // printf has no source
+	resumeTo(t, dbg, 14, "next", "", 0)
+	if err := dbg.resume("continue", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if state := waitFor(t, dbg, "idle"); state.Message != "Program exited with code 12" {
+		t.Errorf("message %q", state.Message)
+	}
+	if err := dbg.resume("next", "", 0); err != errNotStopped {
+		t.Errorf("next after the end: %v", err)
+	}
+}
+
+func TestSkipIgnoresBreakpoints(t *testing.T) {
+	t.Parallel()
+	dbg := build(t, "main.c", stepSource, "gcc", "-g", "-O0")
+	if err := dbg.start("prog", map[string][]int{"main.c": {7, 9, 3}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, dbg, "stopped")
+	resumeTo(t, dbg, 11, "continue", "main.c", 11)
+	resumeTo(t, dbg, 3, "continue", "", 0) // the breakpoints are back
+	// Stepping off the end of main runs the program to its exit.
+	resumeTo(t, dbg, 14, "continue", "main.c", 14)
+	for range 5 {
+		if err := dbg.resume("next", "", 0); err != nil {
+			t.Fatal(err)
+		}
+		for dbg.snapshot().Status == "running" {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if dbg.snapshot().Status == "idle" {
+			return
+		}
+	}
+	t.Errorf("did not exit: %+v", dbg.snapshot())
+}
+
+// A breakpoint inside a function interrupts stepping over its call. The rest of
+// that step must not cause another stop later.
+func TestInterruptedStep(t *testing.T) {
+	t.Parallel()
+	dbg := build(t, "main.c", stepSource, "gcc", "-g", "-O0")
+	if err := dbg.start("prog", map[string][]int{"main.c": {3, 12}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, dbg, "stopped")
+	resumeTo(t, dbg, 12, "continue", "main.c", 12)
+	resumeTo(t, dbg, 3, "next", "", 0)
+	if err := dbg.resume("continue", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, dbg, "idle")
+}
+
+// TestSkipToCurrentLine skips to the line the program is on, inside a loop.
+// That must run one iteration, however the program got to that line.
+func TestSkipToCurrentLine(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		breakpoint int
+		byStep     bool
+	}{
+		{"stopped by its breakpoint", 9, false},
+		{"stepped onto its breakpoint", 9, true},
+		{"stepped there, no breakpoint", 7, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dbg := build(t, "main.c", stepSource, "gcc", "-g", "-O0")
+			if err := dbg.start("prog", map[string][]int{"main.c": {tt.breakpoint}}); err != nil {
+				t.Fatal(err)
+			}
+			state := waitFor(t, dbg, "stopped")
+			if tt.byStep {
+				resumeTo(t, dbg, 8, "next", "", 0)
+				state = resumeTo(t, dbg, 9, "next", "", 0)
+			}
+			before := find(t, dbg, state.Scopes[0].Ref, "i")
+			state = resumeTo(t, dbg, 9, "continue", "main.c", 9)
+			after := find(t, dbg, state.Scopes[0].Ref, "i")
+			b, _ := strconv.Atoi(before.Value)
+			if after.Value != strconv.Itoa(b+1) {
+				t.Errorf("i went from %s to %s", before.Value, after.Value)
+			}
+		})
+	}
+}
+
+func TestSteppingRust(t *testing.T) {
+	t.Parallel()
+	dbg := build(t, "main.rs", rustStepSource, "rustc", "-g")
+	if err := dbg.start("prog", map[string][]int{"main.rs": {5}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, dbg, "stopped")
+	resumeTo(t, dbg, 6, "next", "", 0)
+	resumeTo(t, dbg, 7, "stepIn", "", 0) // not into the standard library
+	resumeTo(t, dbg, 8, "next", "", 0)
+	resumeTo(t, dbg, 2, "stepIn", "", 0)
 }
 
 func TestRunToExit(t *testing.T) {

@@ -29,6 +29,7 @@ type debugState struct {
 	Message string  `json:"message"`
 	Path    string  `json:"path"` // stopped location, empty if it is outside the folder
 	Line    int     `json:"line"`
+	Stop    int     `json:"stop"` // counts the stops, to tell them apart
 	Scopes  []scope `json:"scopes"`
 	Output  string  `json:"output"`
 }
@@ -59,12 +60,21 @@ type debugger struct {
 
 type session struct {
 	adapter     *adapter
-	frame       int           // the stack frame on screen, guarded by debugger.mu
-	initialized chan struct{} // the adapter is ready for breakpoints
+	breakpoints map[string][]int
+	resolved    map[string][]int // the lines where the adapter really put them
+	initialized chan struct{}    // the adapter is ready for breakpoints
 	events      chan dapMessage
 	stop        chan struct{} // closed to ask the session to end
 	stopOnce    sync.Once
 	done        chan struct{} // closed when the session has ended
+
+	// Guarded by debugger.mu.
+	frame    int    // the stack frame on screen
+	thread   int    // the thread that stopped
+	action   string // what the user asked for last: next, stepIn or continue
+	request  string // the last request sent to resume, which can also be stepOut
+	stepStop string // address of the last stop, if a step ended on a breakpoint
+	skipTo   string // file of the skip target, while it replaces the breakpoints
 }
 
 func newDebugger(folder, command string) (*debugger, error) {
@@ -134,6 +144,8 @@ func (d *debugger) start(program string, breakpoints map[string][]int) error {
 	}
 
 	s := &session{
+		breakpoints: breakpoints,
+		resolved:    map[string][]int{},
 		initialized: make(chan struct{}, 1),
 		events:      make(chan dapMessage, 64),
 		stop:        make(chan struct{}),
@@ -155,7 +167,7 @@ func (d *debugger) start(program string, breakpoints map[string][]int) error {
 
 	d.update(func(st *debugState) { *st = debugState{Status: "running", Message: "Running"} })
 	go func() {
-		message := d.run(s, program, breakpoints)
+		message := d.run(s, program)
 		adapter.kill()
 		d.mu.Lock()
 		d.session = nil
@@ -195,16 +207,16 @@ func (d *debugger) handleEvent(s *session, msg dapMessage) {
 	case "stopped", "exited", "terminated":
 		select {
 		case s.events <- msg:
-		default: // never fills up: a session has only a few of these
+		default: // never fills up: each stop is handled before resuming
 		}
 	}
 }
 
 // run drives a session to its end and returns the message to show for it.
-func (d *debugger) run(s *session, program string, breakpoints map[string][]int) string {
+func (d *debugger) run(s *session, program string) string {
 	failed := make(chan error, 1)
 	go func() {
-		if err := d.launch(s, program, breakpoints); err != nil {
+		if err := d.launch(s, program); err != nil {
 			failed <- err
 		}
 	}()
@@ -240,7 +252,7 @@ func (d *debugger) run(s *session, program string, breakpoints map[string][]int)
 
 // launch starts the program. The response to the launch request only comes
 // after configurationDone, which in turn needs the breakpoints to be set.
-func (d *debugger) launch(s *session, program string, breakpoints map[string][]int) error {
+func (d *debugger) launch(s *session, program string) error {
 	a := s.adapter
 	err := a.request("initialize", map[string]any{
 		"adapterID": "lldb", "pathFormat": "path",
@@ -270,9 +282,16 @@ func (d *debugger) launch(s *session, program string, breakpoints map[string][]i
 		return errAdapterClosed
 	}
 
-	for path, lines := range breakpoints {
-		if err := d.setBreakpoints(a, path, lines); err != nil {
+	for path, lines := range s.breakpoints {
+		resolved, err := d.setBreakpoints(a, path, lines)
+		if err != nil {
 			return err
+		}
+		s.resolved[path] = resolved
+		for i, line := range resolved {
+			if line == 0 {
+				d.print(fmt.Sprintf("agd: no code found for the breakpoint at %s:%d (was the program built with -g?)\n", path, lines[i]))
+			}
 		}
 	}
 	if err := a.request("configurationDone", map[string]any{}, nil); err != nil {
@@ -281,27 +300,111 @@ func (d *debugger) launch(s *session, program string, breakpoints map[string][]i
 	return a.wait(launched, nil)
 }
 
-func (d *debugger) setBreakpoints(a *adapter, path string, lines []int) error {
+// setBreakpoints replaces the breakpoints of one file. It returns the line each
+// one ended up on, which is the next line with code, or 0 if there is none.
+func (d *debugger) setBreakpoints(a *adapter, path string, lines []int) ([]int, error) {
 	wanted := []map[string]int{}
 	for _, line := range lines {
 		wanted = append(wanted, map[string]int{"line": line})
 	}
 	var result struct {
-		Breakpoints []struct{ Verified bool }
+		Breakpoints []struct {
+			Verified bool
+			Line     int
+		}
 	}
 	err := a.request("setBreakpoints", map[string]any{
 		"source":      map[string]string{"path": filepath.Join(d.folder, path)},
 		"breakpoints": wanted,
 	}, &result)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for i, bp := range result.Breakpoints {
-		if !bp.Verified && i < len(lines) {
-			d.print(fmt.Sprintf("agd: no code found for the breakpoint at %s:%d (was the program built with -g?)\n", path, lines[i]))
+	resolved := make([]int, len(lines))
+	for i := range min(len(lines), len(result.Breakpoints)) {
+		if bp := result.Breakpoints[i]; bp.Verified {
+			resolved[i] = max(bp.Line, 1)
+		}
+	}
+	return resolved, nil
+}
+
+// restoreBreakpoints undoes setSkipTarget.
+func (d *debugger) restoreBreakpoints(s *session, target string) error {
+	if _, ok := s.breakpoints[target]; !ok {
+		if _, err := d.setBreakpoints(s.adapter, target, nil); err != nil {
+			return err
+		}
+	}
+	for path, lines := range s.breakpoints {
+		if _, err := d.setBreakpoints(s.adapter, path, lines); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// setSkipTarget makes target the only breakpoint, so the program doesn't stop
+// at the others on its way there.
+func (d *debugger) setSkipTarget(s *session, target string, line int) error {
+	for path := range s.breakpoints {
+		if path == target {
+			continue
+		}
+		if _, err := d.setBreakpoints(s.adapter, path, nil); err != nil {
+			return err
+		}
+	}
+	resolved, err := d.setBreakpoints(s.adapter, target, []int{line})
+	if err == nil && resolved[0] == 0 {
+		err = fmt.Errorf("there is no code to stop at on %s:%d", target, line)
+	}
+	return err
+}
+
+// resume continues a stopped program. action is "next" (step over), "stepIn"
+// or "continue". For "continue", a target makes the program run to that line.
+func (d *debugger) resume(action, target string, line int) error {
+	if action != "next" && action != "stepIn" && action != "continue" {
+		return fmt.Errorf("unknown action %q", action)
+	}
+	// Marking the program as running first makes a second click fail here.
+	d.mu.Lock()
+	s, before := d.session, d.state
+	if s == nil || before.Status != "stopped" {
+		d.mu.Unlock()
+		return errNotStopped
+	}
+	d.state.Status = "running"
+	s.action, s.request, s.skipTo = action, action, target
+	thread := s.thread
+	d.mu.Unlock()
+	d.update(func(st *debugState) { st.Message = "Running" })
+
+	var err error
+	if target != "" {
+		if err = d.setSkipTarget(s, target, line); err != nil {
+			d.restoreBreakpoints(s, target)
+		}
+	}
+	if err == nil {
+		err = s.adapter.request(action, map[string]any{"threadId": thread}, nil)
+	}
+	if err != nil {
+		d.update(func(st *debugState) {
+			if d.session == s {
+				s.skipTo = ""
+				*st = before
+				st.Message = err.Error()
+			}
+		})
+	}
+	return err
+}
+
+func (d *debugger) hasBreakpoint(s *session, file string, line int) bool {
+	path, err := filepath.Rel(d.folder, file)
+	return err == nil && slices.Contains(s.resolved[path], line)
 }
 
 // showStop publishes where the program stopped and its variable scopes.
@@ -316,6 +419,7 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 	var trace struct {
 		StackFrames []struct {
 			ID, Line int
+			Address  string `json:"instructionPointerReference"`
 			Source   struct{ Path string }
 		}
 	}
@@ -327,16 +431,67 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 		return errors.New("empty call stack")
 	}
 
+	top := trace.StackFrames[0]
+	resume := func(request string) error {
+		return s.adapter.request(request, map[string]any{"threadId": event.ThreadID}, nil)
+	}
+
+	d.mu.Lock()
+	action, request, skipTo := s.action, s.request, s.skipTo
+	// When a step ends on a breakpoint, LLDB reports that breakpoint on the
+	// next resume, before running anything.
+	repeated := event.Reason == "breakpoint" && top.Address != "" && top.Address == s.stepStop
+	// A step that was interrupted by a breakpoint stays pending in LLDB and can
+	// end during a later "continue".
+	leftover := event.Reason == "step" && action == "continue"
+	s.stepStop = ""
+	if event.Reason == "step" && d.hasBreakpoint(s, top.Source.Path, top.Line) {
+		s.stepStop = top.Address
+	}
+	if !repeated && !leftover {
+		s.skipTo = ""
+	}
+	d.mu.Unlock()
+	if repeated || leftover {
+		// This also finishes the step, if it was one that got interrupted.
+		return resume("continue")
+	}
+	if skipTo != "" {
+		if err := d.restoreBreakpoints(s, skipTo); err != nil {
+			return err
+		}
+	}
+
 	// After a crash or a panic the top frames are often library code, so show
 	// the innermost frame that belongs to the folder.
-	frame, path := trace.StackFrames[0], ""
-	for _, f := range trace.StackFrames {
+	frame, path, depth := trace.StackFrames[0], "", 0
+	for i, f := range trace.StackFrames {
 		rel, err := filepath.Rel(d.folder, f.Source.Path)
 		if f.Source.Path != "" && err == nil && filepath.IsLocal(rel) {
-			frame, path = f, rel
+			frame, path, depth = f, rel, i
 			break
 		}
 	}
+
+	// Steps only stop in the folder's own code.
+	if event.Reason == "step" {
+		next := ""
+		switch {
+		case path == "": // main has returned
+			next = "continue"
+		case depth > 0: // inside a library function
+			next = "stepOut"
+		case request == "stepOut": // back in the middle of the line, so finish the step
+			next = action
+		}
+		if next != "" {
+			d.mu.Lock()
+			s.request = next
+			d.mu.Unlock()
+			return resume(next)
+		}
+	}
+
 	var result struct{ Scopes []scope }
 	if err := s.adapter.request("scopes", map[string]any{"frameId": frame.ID}, &result); err != nil {
 		return err
@@ -347,7 +502,8 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 		message = "Stopped: " + strings.TrimSpace(event.Description)
 	}
 	d.update(func(st *debugState) {
-		s.frame = frame.ID
+		s.frame, s.thread = frame.ID, event.ThreadID
+		st.Stop++
 		st.Status, st.Message = "stopped", message
 		st.Path, st.Line, st.Scopes = path, frame.Line, result.Scopes
 	})

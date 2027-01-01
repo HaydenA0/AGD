@@ -73,6 +73,20 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 			fail(w, err)
 		}
 	})
+	mux.HandleFunc("POST /api/debug/resume", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Action string `json:"action"`
+			Path   string `json:"path"`
+			Line   int    `json:"line"`
+		}
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		if err == nil {
+			err = dbg.resume(body.Action, body.Path, body.Line)
+		}
+		if err != nil {
+			fail(w, err)
+		}
+	})
 	mux.HandleFunc("POST /api/debug/stop", func(w http.ResponseWriter, r *http.Request) {
 		dbg.stop()
 	})
