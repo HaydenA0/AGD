@@ -145,7 +145,7 @@ class Memory:
                 name = parts[5].strip() if len(parts) > 5 else ""
                 if "r" in parts[1]:
                     self.regions.append((start, end, name))
-        self.blocks = {}  # 64 KB pieces that were read already
+        self.pages = {}  # page -> (start, data) of the piece around it that was read
         self.chunks = []  # where the memory returned by malloc starts
         self.sizes = []  # and how much of it is usable
         for start, end, name in self.regions:
@@ -159,13 +159,19 @@ class Memory:
 
     def word(self, address):
         """Returns the 8 bytes at address as a number, or None."""
-        block = address >> 16
-        if block not in self.blocks:
+        page = address >> 12
+        if page not in self.pages:
             region = self.region(address)
-            start = max(block << 16, region[0]) if region else 0
-            end = min((block + 1) << 16, region[1]) if region else 0
-            self.blocks[block] = (start, self.read(start, end - start) if region else None)
-        start, data = self.blocks[block]
+            if region is None:
+                self.pages[page] = (0, None)
+            else:
+                # 64 KB at once, but no further than the region.
+                start = max(address >> 16 << 16, region[0])
+                end = min(((address >> 16) + 1) << 16, region[1])
+                piece = (start, self.read(start, end - start))
+                for p in range(start >> 12, (end + 4095) >> 12):
+                    self.pages[p] = piece
+        start, data = self.pages[page]
         if data is None or not 0 <= address - start <= len(data) - 8:
             return None
         return struct.unpack_from("<Q", data, address - start)[0]
