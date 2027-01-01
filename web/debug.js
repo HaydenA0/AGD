@@ -169,7 +169,7 @@ async function startDebugUI(editor) {
   const targetSelect = document.getElementById("target");
   let targets = [];
   let targetsAsked = false;
-  const targetKey = (t) => `${t.package} ${t.kind} ${t.name}`;
+  const targetKey = (t) => `${t.package} ${t.kind} ${t.name} ${t.test}`;
   // Each program has its own arguments.
   const argumentsInput = document.getElementById("arguments");
   const argumentsKey = () => {
@@ -194,7 +194,15 @@ async function startDebugUI(editor) {
       if (state.status === "idle" && !state.message) statusText.textContent = statusText.title = `No cargo project: ${err.message}`;
     }
     const chosen = choices.target;
-    targetSelect.replaceChildren(...targets.map((t) => new Option(t.label, targetKey(t))));
+    const groups = new Map();
+    for (const t of targets) {
+      if (!groups.has(t.group)) {
+        groups.set(t.group, document.createElement("optgroup"));
+        groups.get(t.group).label = t.group;
+      }
+      groups.get(t.group).append(new Option(t.label, targetKey(t)));
+    }
+    targetSelect.replaceChildren(...groups.values());
     targetSelect.selectedIndex = Math.max(0, targets.findIndex((t) => targetKey(t) === chosen));
     showTargets();
   }
@@ -209,6 +217,7 @@ async function startDebugUI(editor) {
     targetSelect.hidden = !use;
     programInput.hidden = use;
     targetSelect.disabled = state.status !== "idle";
+    argumentsInput.hidden = Boolean(selectedTarget()?.test); // tests don't get any
     argumentsInput.disabled = state.status !== "idle";
     if (argumentsInput.dataset.key !== argumentsKey()) {
       argumentsInput.dataset.key = argumentsKey();

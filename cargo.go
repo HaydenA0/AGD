@@ -17,12 +17,14 @@ import (
 	"time"
 )
 
-// target is a program that cargo can build.
+// target is a program that cargo can build, or a test in one.
 type target struct {
 	Package  string   `json:"package"` // cargo's id of the package
-	Kind     string   `json:"kind"`    // bin or example
+	Kind     string   `json:"kind"`    // bin or example. For a test also lib, or test for a file in tests/
 	Name     string   `json:"name"`
 	Label    string   `json:"label"` // tells it apart from the others
+	Group    string   `json:"group"` // the heading it is listed under
+	Test     string   `json:"test"`  // the full name of the test, or empty
 	Features []string `json:"features"`
 }
 
@@ -44,7 +46,7 @@ func cargo(ctx context.Context, folder string, args ...string) *exec.Cmd {
 }
 
 // cargoTargets returns the programs of the cargo project that the folder is in,
-// starting with the one that is most likely wanted.
+// starting with the one that is most likely wanted, and then the tests.
 func cargoTargets(folder string) ([]target, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -63,6 +65,8 @@ func cargoTargets(folder string) ([]target, error) {
 			Targets      []struct {
 				Kind             []string
 				Name             string
+				Test             bool
+				SrcPath          string   `json:"src_path"`
 				RequiredFeatures []string `json:"required-features"`
 			}
 		}
@@ -80,6 +84,25 @@ func cargoTargets(folder string) ([]target, error) {
 		inside, err := filepath.Rel(filepath.Dir(p.ManifestPath), folder)
 		here := err == nil && filepath.IsLocal(inside)
 		for _, t := range p.Targets {
+			if kind := testKind(t.Kind); t.Test && kind != "" {
+				group := "Tests in " + t.Name
+				switch kind {
+				case "bin":
+					group += " (program)"
+				case "test":
+					group = "Tests in tests/" + t.Name
+				}
+				if len(metadata.Packages) > 1 && t.Name != p.Name {
+					group += ", " + p.Name
+				}
+				rank := 6
+				if !here {
+					rank++
+				}
+				for _, name := range rustTests(t.SrcPath) {
+					found = append(found, ranked{target{p.ID, kind, t.Name, name, group, name, append([]string{}, t.RequiredFeatures...)}, rank})
+				}
+			}
 			kind := ""
 			for _, k := range []string{"bin", "example"} {
 				if slices.Contains(t.Kind, k) {
@@ -99,13 +122,13 @@ func cargoTargets(folder string) ([]target, error) {
 				rank += 3
 			}
 			names[label]++
-			found = append(found, ranked{target{p.ID, kind, t.Name, label, append([]string{}, t.RequiredFeatures...)}, rank})
+			found = append(found, ranked{target{p.ID, kind, t.Name, label, "Programs", "", append([]string{}, t.RequiredFeatures...)}, rank})
 		}
 	}
 	slices.SortStableFunc(found, func(a, b ranked) int { return a.rank - b.rank })
 	targets := []target{}
 	for _, f := range found {
-		if names[f.Label] > 1 {
+		if f.Test == "" && names[f.Label] > 1 {
 			for _, p := range metadata.Packages {
 				if p.ID == f.Package {
 					f.Label = p.Name + ": " + f.Label
@@ -117,13 +140,35 @@ func cargoTargets(folder string) ([]target, error) {
 	return targets, nil
 }
 
-// cargoBuild builds the target and returns the path of the program. What cargo
-// prints is passed to print as it arrives.
-func cargoBuild(ctx context.Context, folder string, t target, print func(string)) (string, error) {
-	if t.Kind != "bin" && t.Kind != "example" {
-		return "", fmt.Errorf("can't build a target of the kind %q", t.Kind)
+// testKind returns which of cargo's options builds the tests of a target.
+func testKind(kinds []string) string {
+	for _, k := range kinds {
+		switch k {
+		case "bin", "test":
+			return k
+		case "lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro":
+			return "lib"
+		}
 	}
-	args := []string{"build", "--message-format=json-render-diagnostics", "--package=" + t.Package, "--" + t.Kind + "=" + t.Name}
+	return ""
+}
+
+// cargoBuild builds the target and returns the path of the program, and the
+// folder of its package. What cargo prints is passed to print as it arrives.
+func cargoBuild(ctx context.Context, folder string, t target, print func(string)) (program, home string, err error) {
+	args := []string{"build"}
+	if t.Test != "" {
+		args = []string{"test", "--no-run"}
+	}
+	args = append(args, "--message-format=json-render-diagnostics", "--package="+t.Package)
+	switch {
+	case t.Test != "" && t.Kind == "lib":
+		args = append(args, "--lib")
+	case t.Kind == "bin" || t.Kind == "example" || t.Test != "" && t.Kind == "test":
+		args = append(args, "--"+t.Kind+"="+t.Name)
+	default:
+		return "", "", fmt.Errorf("can't build a target of the kind %q", t.Kind)
+	}
 	if len(t.Features) > 0 {
 		args = append(args, "--features="+strings.Join(t.Features, ","))
 	}
@@ -132,10 +177,10 @@ func cargoBuild(ctx context.Context, folder string, t target, print func(string)
 	cmd.Stdout = &messages
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err := cmd.Start(); err != nil {
-		return "", err
+		return "", "", err
 	}
 	lines := bufio.NewReader(stderr)
 	for {
@@ -147,22 +192,25 @@ func cargoBuild(ctx context.Context, folder string, t target, print func(string)
 	}
 	io.Copy(io.Discard, stderr)
 	if err := cmd.Wait(); err != nil {
-		return "", err
+		return "", "", err
 	}
 	for line := range bytes.Lines(messages.Bytes()) {
 		var message struct {
 			Reason, Executable string
+			ManifestPath       string `json:"manifest_path"`
 			Target             struct {
 				Name string
 				Kind []string
 			}
+			Profile struct{ Test bool }
 		}
 		if json.Unmarshal(line, &message) == nil && message.Reason == "compiler-artifact" && message.Executable != "" &&
-			message.Target.Name == t.Name && slices.Contains(message.Target.Kind, t.Kind) {
-			return message.Executable, nil
+			message.Profile.Test == (t.Test != "") && message.Target.Name == t.Name &&
+			(slices.Contains(message.Target.Kind, t.Kind) || testKind(message.Target.Kind) == t.Kind) {
+			return message.Executable, filepath.Dir(message.ManifestPath), nil
 		}
 	}
-	return "", errors.New("cargo didn't say where the program is")
+	return "", "", errors.New("cargo didn't say where the program is")
 }
 
 // buildAndStart builds the target and then starts it like start. It returns
@@ -179,15 +227,22 @@ func (d *debugger) buildAndStart(t target, breakpoints map[string][]int, argumen
 	d.build = b
 	d.mu.Unlock()
 	d.update(func(st *debugState) {
-		*st = debugState{Status: "running", Message: "Building " + t.Name, Language: languageRust}
+		*st = debugState{Status: "running", Message: "Building " + t.Label, Language: languageRust}
 	})
 	go func() {
 		defer close(b.done)
 		defer cancel()
-		program, err := cargoBuild(ctx, d.folder, t, d.print)
+		program, home, err := cargoBuild(ctx, d.folder, t, d.print)
 		message := "Build failed"
 		if err == nil && ctx.Err() == nil {
 			how := launchOptions{language: languageRust, arguments: arguments, folder: d.folder}
+			if t.Test != "" {
+				// The same as what "cargo test" does, except for showing the
+				// output at once. One thread keeps libtest out of the way.
+				how.arguments = []string{t.Test, "--exact", "--nocapture", "--include-ignored", "--test-threads=1"}
+				how.folder = home
+				how.environment = map[string]string{"CARGO_MANIFEST_DIR": home}
+			}
 			err = d.startProgram(program, breakpoints, false, how)
 			if err != nil {
 				message = err.Error()

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -133,5 +134,88 @@ func TestStopBuild(t *testing.T) {
 	}
 	if out, _ := exec.Command("pgrep", "-f", dbg.folder).Output(); len(out) > 0 {
 		t.Errorf("still running: %s", out)
+	}
+}
+
+const testedCrate = `
+// #[test] fn comment() {}
+const TEXT: &str = "#[test] fn text() {}"; const RAW: &str = r#"" #[test] fn raw() {}"#;
+fn quote<'a>(c: &'a char) -> bool { *c == '"' || *c == '\'' }
+macro_rules! make { ($n:ident) => { #[test] fn $n() {} #[test] fn fixed() {} } }
+mod shape;
+#[path = "odd/place.rs"] mod elsewhere;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn adds() {
+        let sum = 1 + 1;
+        assert_eq!(sum, 2);
+        assert!(quote(&'"') && std::path::Path::new("Cargo.toml").exists() && RAW != TEXT);
+        println!("ran adds");
+    }
+    fn helper() {}
+    mod deep { #[test] #[ignore] pub(super) fn r#mod() { super::helper(); } }
+}
+`
+
+func TestCargoTests(t *testing.T) {
+	t.Parallel()
+	dbg := cargoProject(t,
+		"Cargo.toml", "[workspace]\nmembers = [\"calc\"]\nresolver = \"2\"\n",
+		"calc/Cargo.toml", manifest("calc", ""),
+		"calc/src/lib.rs", testedCrate,
+		"calc/src/shape.rs", "mod inner;\n#[test]\nfn area() {}\n",
+		"calc/src/shape/inner/mod.rs", "#[test]\n#[should_panic]\nfn fails() { panic!() }\n",
+		"calc/src/odd/place.rs", "#[test] fn odd() {}\n",
+		"calc/src/main.rs", "fn main() { println!(\"{:?}\", std::env::args().skip(1).collect::<Vec<_>>()); }\n#[test] fn in_main() {}\n",
+		"calc/tests/whole.rs", "#[test] fn whole() {}\n",
+	)
+	targets, err := cargoTargets(dbg.folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, x := range targets {
+		got = append(got, x.Group+": "+x.Label)
+	}
+	want := []string{"Programs: calc", "Tests in calc: shape::inner::fails", "Tests in calc: shape::area", "Tests in calc: elsewhere::odd",
+		"Tests in calc: tests::adds", "Tests in calc: tests::deep::r#mod", "Tests in calc (program): in_main", "Tests in tests/whole: whole"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	// The program gets the arguments.
+	if err := dbg.buildAndStart(targets[0], nil, "a b", "-c"); err != nil {
+		t.Fatal(err)
+	}
+	if state := waitFor(t, dbg, "idle"); state.Output != "[\"a b\", \"-c\"]\n" {
+		t.Errorf("%q, output %q", state.Message, state.Output)
+	}
+	// Every listed test has the name that the test program knows it by.
+	for i, x := range targets[1:] {
+		breakpoints := map[string][]int{}
+		if x.Test == "tests::adds" {
+			breakpoints["calc/src/lib.rs"] = []int{14}
+		}
+		if err := dbg.buildAndStart(x, breakpoints); err != nil {
+			t.Fatal(err)
+		}
+		if x.Test == "tests::adds" {
+			state := waitFor(t, dbg, "stopped")
+			if state.Line != 14 || state.Function != "calc::tests::adds" {
+				t.Errorf("stopped in %s at line %d", state.Function, state.Line)
+			}
+			if sum, err := dbg.lookup("sum"); err != nil || sum.Value != "2" || sum.RustType != "i32" {
+				t.Errorf("sum: %+v, %v", sum, err)
+			}
+			if err := dbg.resume("continue", "", 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		state := waitFor(t, dbg, "idle")
+		if state.Message != "Program exited with code 0" || !strings.Contains(state.Output, "1 passed") {
+			t.Errorf("%d %s: %q, output %q", i, x.Test, state.Message, state.Output)
+		}
 	}
 }
