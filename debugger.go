@@ -76,6 +76,7 @@ type debugger struct {
 	mu       sync.Mutex
 	state    debugState
 	session  *session
+	build    *building // before the session of a cargo target
 	watchers map[chan struct{}]bool
 }
 
@@ -175,6 +176,18 @@ func (d *debugger) print(text string) {
 // Relative paths are relative to the folder. trackMemory records the program's
 // allocations.
 func (d *debugger) start(program string, breakpoints map[string][]int, trackMemory bool) error {
+	d.mu.Lock()
+	busy := d.build != nil
+	d.mu.Unlock()
+	if busy {
+		return errBusy
+	}
+	return d.startProgram(program, breakpoints, trackMemory, "")
+}
+
+// startProgram is start without the check for a build. An empty language is
+// looked up in the debug info.
+func (d *debugger) startProgram(program string, breakpoints map[string][]int, trackMemory bool, language string) error {
 	if program == "" {
 		return errors.New("enter the path of a compiled program first")
 	}
@@ -185,7 +198,9 @@ func (d *debugger) start(program string, breakpoints map[string][]int, trackMemo
 		return err
 	}
 
-	language := programLanguage(program)
+	if language == "" {
+		language = programLanguage(program)
+	}
 
 	tracker := ""
 	if trackMemory {
@@ -238,6 +253,13 @@ func (d *debugger) start(program string, breakpoints map[string][]int, trackMemo
 
 // stop ends the session, killing the program, and waits until it is gone.
 func (d *debugger) stop() {
+	d.mu.Lock()
+	b := d.build
+	d.mu.Unlock()
+	if b != nil {
+		b.cancel()
+		<-b.done
+	}
 	d.mu.Lock()
 	s := d.session
 	d.mu.Unlock()

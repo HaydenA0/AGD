@@ -147,6 +147,43 @@ function startDebugUI(editor) {
   };
   document.getElementById("input-end").onclick = () => post("input", { end: true });
 
+  // The programs of the cargo project, if there is one. Run builds the selected
+  // one. Without them, the path of a program has to be typed in.
+  const targetSelect = document.getElementById("target");
+  let targets = [];
+  let targetsAsked = false;
+  const targetKey = (t) => `${t.package} ${t.kind} ${t.name}`;
+
+  function selectedTarget() {
+    return language() === "rust" ? targets[targetSelect.selectedIndex] : undefined;
+  }
+
+  async function loadTargets() {
+    targetsAsked = true;
+    try {
+      targets = await request("/api/targets");
+    } catch (err) {
+      targets = [];
+      if (state.status === "idle" && !state.message) statusText.textContent = statusText.title = `No cargo project: ${err.message}`;
+    }
+    const chosen = sessionStorage.getItem("target");
+    targetSelect.replaceChildren(...targets.map((t) => new Option(t.label, targetKey(t))));
+    targetSelect.selectedIndex = Math.max(0, targets.findIndex((t) => targetKey(t) === chosen));
+    showTargets();
+  }
+  targetSelect.onchange = () => sessionStorage.setItem("target", targetSelect.value);
+
+  function showTargets() {
+    const use = language() === "rust" && targets.length > 0;
+    targetSelect.hidden = !use;
+    programInput.hidden = use;
+    targetSelect.disabled = state.status !== "idle";
+  }
+  // The project can have changed while another window was in use.
+  window.addEventListener("focus", () => {
+    if (language() === "rust" && state.status === "idle") loadTargets();
+  });
+
   function language() {
     return languageSelect.value === "auto" ? state.language : languageSelect.value;
   }
@@ -157,6 +194,8 @@ function startDebugUI(editor) {
     languageSelect.options[0].textContent = name ? `Auto: ${name}` : "Auto";
     document.body.dataset.language = language() ?? "";
     if (language() === "rust") showView(null);
+    if (language() === "rust" && !targetsAsked) loadTargets();
+    showTargets();
   }
   languageSelect.onchange = () => {
     sessionStorage.setItem("language", languageSelect.value);
@@ -256,7 +295,7 @@ function startDebugUI(editor) {
     try {
       const response = await fetch("/api/debug/start", {
         method: "POST",
-        body: JSON.stringify({ program, breakpoints, trackMemory: trackBox.checked && language() !== "rust" }),
+        body: JSON.stringify({ target: selectedTarget(), program, breakpoints, trackMemory: trackBox.checked && language() !== "rust" }),
       });
       if (!response.ok) throw new Error(await response.text());
     } catch (err) {

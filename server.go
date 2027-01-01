@@ -65,10 +65,15 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 			Program     string           `json:"program"`
 			Breakpoints map[string][]int `json:"breakpoints"`
 			TrackMemory bool             `json:"trackMemory"`
+			Target      *target          `json:"target"` // to build and run instead of Program
 		}
 		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
 		if err == nil {
-			err = dbg.start(body.Program, body.Breakpoints, body.TrackMemory)
+			if body.Target != nil {
+				err = dbg.buildAndStart(*body.Target, body.Breakpoints)
+			} else {
+				err = dbg.start(body.Program, body.Breakpoints, body.TrackMemory)
+			}
 		}
 		if err != nil {
 			fail(w, err)
@@ -172,6 +177,15 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(graph)
+	})
+	mux.HandleFunc("GET /api/targets", func(w http.ResponseWriter, r *http.Request) {
+		targets, err := cargoTargets(dbg.folder)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(targets)
 	})
 	mux.HandleFunc("GET /api/debug/map", func(w http.ResponseWriter, r *http.Request) {
 		memoryMap, err := dbg.memoryMap()
