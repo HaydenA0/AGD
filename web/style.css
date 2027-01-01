@@ -72,7 +72,7 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 #variables { flex: 2; overflow: auto; }
 #output { flex: 1; overflow: auto; margin: 0; padding: 0 12px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-#variables, #output, #calls { font-family: monospace; }
+#variables, #output, #calls, #input { font-family: monospace; }
 
 #calls { flex: 0 1 auto; min-height: 50px; max-height: 22%; overflow: auto; }
 #calls button {
@@ -93,6 +93,12 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 #calls button.selected { background: #4b4b18; color: #ffffff; }
 #calls .place { margin-left: auto; color: #909090; }
 
+#input-form { display: flex; flex: none; gap: 6px; padding: 8px 12px; border: 1px solid transparent; }
+#input-form[hidden] { display: none; }
+#input-form.waiting { border-color: #ffcc00; }
+#input { flex: 1; min-width: 0; }
+#input, #input-form button { padding: 4px 8px; border: 0; background: #3c3c3c; color: inherit; }
+#input-form button { font: inherit; cursor: pointer; }
 /* The delay keeps the table from flickering on a normal, quick step. */
 #variables { overflow-x: hidden; transition: opacity 0.2s; }
 #variables.running { opacity: 0.5; transition-delay: 0.4s; }

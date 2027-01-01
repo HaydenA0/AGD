@@ -35,6 +35,11 @@
     <div id="calls"></div>
     <h2>Output</h2>
     <pre id="output"></pre>
+    <form id="input-form" hidden>
+      <input id="input" aria-label="Input for the program" spellcheck="false" autocomplete="off">
+      <button>Send</button>
+      <button id="input-end" type="button" title="Tell the program that there is no more input (Ctrl+D)">End input</button>
+    </form>
   </aside>
   <script src="monaco/loader.js"></script>
   <script src="app.js"></script>

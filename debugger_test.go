@@ -473,6 +473,103 @@ int main(void) { return down(0); }
 	}
 }
 
+func waitForInput(t *testing.T, dbg *debugger, output string) {
+	t.Helper()
+	for range 200 {
+		if state := dbg.snapshot(); state.WaitingInput && strings.Contains(state.Output, output) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("not waiting for input after %q: %+v", output, dbg.snapshot())
+}
+
+const inputSource = `#include <stdio.h>
+int main(void) {
+    char name[50];
+    int age;
+    printf("Name: ");
+    if (scanf("%49s", name) != 1) return 3;
+    printf("Age: ");
+    scanf("%d", &age);
+    printf("%s is %d\n", name, age);
+    return 0;
+}
+`
+
+func TestInput(t *testing.T) {
+	t.Parallel()
+	dbg := build(t, "main.c", inputSource, "gcc", "-g", "-O0")
+	if err := dbg.start("prog", map[string][]int{"main.c": {5}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, dbg, "stopped")
+	resumeTo(t, dbg, 6, "next", "", 0)
+	if err := dbg.resume("next", "", 0); err != nil { // over the scanf
+		t.Fatal(err)
+	}
+	waitForInput(t, dbg, "Name: ")
+	if err := dbg.input("Bob", false); err != nil {
+		t.Fatal(err)
+	}
+	if state := waitFor(t, dbg, "stopped"); state.Line != 7 || state.WaitingInput {
+		t.Errorf("after the input: %+v", state)
+	}
+	if err := dbg.resume("continue", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	waitForInput(t, dbg, "Age: ")
+	if err := dbg.input("42", false); err != nil {
+		t.Fatal(err)
+	}
+	state := waitFor(t, dbg, "idle")
+	if !strings.Contains(state.Output, "Name: Bob\nAge: 42\nBob is 42") || state.WaitingInput {
+		t.Errorf("at the end: %+v", state)
+	}
+	if err := dbg.input("x", false); err == nil {
+		t.Error("input was accepted without a program")
+	}
+}
+
+func TestEndOfInput(t *testing.T) {
+	t.Parallel()
+	dbg := build(t, "main.c", inputSource, "gcc", "-g", "-O0")
+	if err := dbg.start("prog", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitForInput(t, dbg, "Name: ")
+	if err := dbg.input("", true); err != nil {
+		t.Fatal(err)
+	}
+	if state := waitFor(t, dbg, "idle"); state.Message != "Program exited with code 3" {
+		t.Errorf("message %q", state.Message)
+	}
+}
+
+func TestInputRust(t *testing.T) {
+	t.Parallel()
+	dbg := build(t, "main.rs", `use std::io;
+fn main() {
+    let mut line = String::new();
+    while io::stdin().read_line(&mut line).unwrap() > 0 {}
+    println!("got {:?}", line);
+}
+`, "rustc", "-g")
+	if err := dbg.start("prog", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitForInput(t, dbg, "")
+	if err := dbg.input("one é", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := dbg.input("", true); err != nil {
+		t.Fatal(err)
+	}
+	if state := waitFor(t, dbg, "idle"); !strings.Contains(state.Output, `got "one é\n"`) {
+		t.Errorf("output %q", state.Output)
+	}
+}
+
 func TestRunToExit(t *testing.T) {
 	t.Parallel()
 	dbg := build(t, "main.c", cSource, "gcc", "-O0") // no debug info

@@ -11,6 +11,8 @@ function startDebugUI(editor) {
   const stopButton = document.getElementById("stop");
   const resumeButtons = [nextButton, stepInButton, stepOutButton, continueButton];
   const callsPanel = document.getElementById("calls");
+  const inputForm = document.getElementById("input-form");
+  const input = document.getElementById("input");
   const statusText = document.getElementById("status");
   const variables = createVariablesTable(
     document.getElementById("variables"), document.getElementById("variables-title"));
@@ -108,11 +110,38 @@ function startDebugUI(editor) {
     }));
   }
 
+  // The input line appears when the program first reads stdin. It then stays
+  // until the program ends, so that it doesn't vanish while typing.
+  function showInput() {
+    const waiting = state.waitingInput === true;
+    const started = waiting && !inputForm.classList.contains("waiting");
+    inputForm.classList.toggle("waiting", waiting);
+    input.placeholder = waiting ? "The program is waiting for input" : "Input for the program";
+    if (state.status === "idle") {
+      inputForm.hidden = true;
+      input.value = "";
+    } else if (waiting) {
+      inputForm.hidden = false;
+    }
+    if (started) {
+      input.focus();
+      outputPanel.scrollTop = outputPanel.scrollHeight;
+    }
+  }
+  inputForm.onsubmit = async (event) => {
+    event.preventDefault();
+    const line = input.value;
+    input.value = "";
+    if (!await post("input", { line }) && !input.value) input.value = line;
+  };
+  document.getElementById("input-end").onclick = () => post("input", { end: true });
+
   function showState(next) {
     state = next;
     runButton.disabled = state.status !== "idle";
     stopButton.disabled = state.status === "idle";
     for (const button of resumeButtons) button.disabled = state.status !== "stopped";
+    showInput();
     variables.setRunning(state.status === "running");
     statusText.textContent = statusText.title = state.message;
     if (outputPanel.textContent !== state.output) {

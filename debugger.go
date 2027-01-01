@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,9 +28,10 @@ var (
 
 // debugState is everything the frontend shows about the debug session.
 type debugState struct {
-	Status  string `json:"status"` // idle, running or stopped
-	Message string `json:"message"`
-	Output  string `json:"output"`
+	Status       string `json:"status"` // idle, running or stopped
+	Message      string `json:"message"`
+	Output       string `json:"output"`
+	WaitingInput bool   `json:"waitingInput"` // the program is reading stdin
 
 	// Set while stopped. Path, Line, Function, Depth and Scopes belong to the
 	// call on screen, which is one of Calls.
@@ -88,6 +90,7 @@ type session struct {
 	// Guarded by debugger.mu.
 	frame    int    // the stack frame on screen
 	thread   int    // the thread that stopped
+	pid      int    // the program, 0 until it runs
 	action   string // what the user asked for last: next, stepIn, stepOut or continue
 	request  string // the last request sent to resume, which agd may have added
 	stepStop string // address of the last stop, if a step ended on a breakpoint
@@ -183,6 +186,7 @@ func (d *debugger) start(program string, breakpoints map[string][]int) error {
 	d.mu.Unlock()
 
 	d.update(func(st *debugState) { *st = debugState{Status: "running", Message: "Running"} })
+	go d.watchInput(s)
 	go func() {
 		message := d.run(s, program)
 		adapter.kill()
@@ -207,6 +211,8 @@ func (d *debugger) stop() {
 	<-s.done
 }
 
+var launchedProcess = regexp.MustCompile(`^Launched process (\d+) `)
+
 // handleEvent runs on the adapter's reading goroutine.
 func (d *debugger) handleEvent(s *session, msg dapMessage) {
 	switch msg.Event {
@@ -214,7 +220,14 @@ func (d *debugger) handleEvent(s *session, msg dapMessage) {
 		var body struct{ Category, Output string }
 		// The other categories are the adapter's own messages.
 		if json.Unmarshal(msg.Body, &body) == nil && (body.Category == "stdout" || body.Category == "stderr") {
-			d.print(body.Output)
+			// The program writes to a terminal, which turns \n into \r\n.
+			d.print(strings.ReplaceAll(body.Output, "\r\n", "\n"))
+		}
+		// The adapter has no other way of telling the process id.
+		if match := launchedProcess.FindStringSubmatch(body.Output); match != nil && body.Category == "console" {
+			d.mu.Lock()
+			s.pid, _ = strconv.Atoi(match[1])
+			d.mu.Unlock()
 		}
 	case "initialized":
 		select {
@@ -525,7 +538,7 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 	d.update(func(st *debugState) {
 		s.thread = event.ThreadID
 		st.Stop++
-		st.Status, st.Message = "stopped", message
+		st.Status, st.Message, st.WaitingInput = "stopped", message, false
 		st.Calls = calls
 		st.show(s, shown, scopes)
 	})
