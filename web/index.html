@@ -17,7 +17,7 @@
       <select id="target" aria-label="Program to build and debug" title="Run builds this with cargo first, then debugs it" hidden></select>
       <input id="arguments" aria-label="Arguments for the program" placeholder="Arguments" title="Arguments for the program. Use quotes around ones with spaces." spellcheck="false" autocomplete="off">
       <button id="run">Run</button>
-      <button id="profile" type="button" title="Shows the time of each function and hot line. The program runs again to measure branch and cache misses, and again to count its allocations, a program with threads once more to see where they wait, and a Rust program once more to count its calls.">Profile</button>
+      <button id="profile" type="button" title="Shows the time of each function and hot line. The program runs again to measure branch and cache misses, and again to count its allocations, a program with threads once more to see what they do and where they wait, and a Rust program once more to count its calls.">Profile</button>
       <button id="show-history" type="button" aria-pressed="false" title="All saved profiles of this folder, and two of them compared">History</button>
       <button id="next" type="button" disabled title="Run this line and stop at the next one">Next line</button>
       <button id="step-in" type="button" disabled title="Go inside the function called on this line">Step inside</button>
@@ -30,6 +30,7 @@
       <span id="path"></span>
       <span id="status"></span>
       <button id="repeat" type="button" hidden title="Runs the whole program again hundreds of times. Everything that it does happens that often, such as writing files.">Repeat for 2 s</button>
+      <button id="show-threads" type="button" hidden aria-pressed="true" title="What every thread did over time">Threads</button>
       <select id="language" aria-label="Language" title="agd detects the language from the folder, and from the program when it runs">
         <option value="auto">Auto</option>
         <option value="c">C</option>
@@ -51,6 +52,24 @@
         Compare with <select id="baseline"></select>
       </label>
     </div>
+    <section id="threads" aria-label="Threads over time" hidden>
+      <div id="threads-bar">
+        <span class="switch" role="group" aria-label="Rows">
+          <button type="button" data-rows="threads" aria-pressed="true">Threads</button>
+          <button type="button" data-rows="cores" aria-pressed="false" title="The same time, by the processor's cores. The colors are those of the threads.">Cores</button>
+        </span>
+        <span id="threads-legend" title="How the rows are drawn"><i class="running"></i>running <i class="locked"></i>waiting for a lock <i class="ready"></i>waiting for a core <i class="idle"></i>idle</span>
+        <span id="threads-key" hidden></span>
+        <span id="threads-hint">Click a row to see its code. Drag to choose a stretch of time.</span>
+        <button id="threads-clear" type="button" hidden title="Show all threads and the whole time again"></button>
+      </div>
+      <div id="threads-scroll">
+        <div id="threads-names"></div>
+        <canvas id="threads-canvas"></canvas>
+      </div>
+      <div id="threads-busy"><span></span><canvas></canvas></div>
+      <div id="threads-tip" hidden></div>
+    </section>
     <div id="editor"></div>
     <div id="history" hidden>
       <div class="history-bar">
@@ -90,6 +109,7 @@
   <script src="definition.js"></script>
   <script src="hotspots.js"></script>
   <script src="history.js"></script>
+  <script src="threads.js"></script>
   <script src="variables.js"></script>
   <script src="lookup.js"></script>
   <script src="graph.js"></script>

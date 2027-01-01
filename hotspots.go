@@ -144,11 +144,10 @@ type hotspots struct {
 	Threads   bool           `json:"threads"` // whether the waits were measured
 }
 
-// hotspots returns the functions of the last profile with the most work.
-func (d *debugger) hotspots(root *os.Root) hotspots {
-	d.mu.Lock()
-	p := d.profile
-	d.mu.Unlock()
+// hotspots returns the functions of the last profile with the most work, or of a
+// part of the run.
+func (d *debugger) hotspots(root *os.Root, part ...selection) hotspots {
+	p := d.selectedProfile(part)
 	if p == nil {
 		return hotspots{Functions: []hotFunction{}, Waits: []waitingPlace{}}
 	}

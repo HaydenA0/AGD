@@ -83,10 +83,10 @@ var waitReasons = map[string]string{
 
 // measureWaits runs the program once more, with a library that writes down when
 // threads wait for each other. It is the program that was timed.
-func (d *debugger) measureWaits(ctx context.Context, program string, how launchOptions, input string, ended syscall.WaitStatus, progress *progress) (*waitTimes, error) {
+func (d *debugger) measureWaits(ctx context.Context, program string, how launchOptions, input string, ended syscall.WaitStatus, progress *progress) (*waitTimes, *threadRecord, error) {
 	library, err := buildLibrary("waits", slices.Concat(stacksSource, waitsSource), "-lgcc_s", "-ldl")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cmd := how.preloaded(program, library)
 	cmd.Stdin = strings.NewReader(input)
@@ -95,14 +95,44 @@ func (d *debugger) measureWaits(ctx context.Context, program string, how launchO
 	var stacks map[uint32]recordedStack
 	var events []waitEvent
 	var wall, until time.Duration
-	err = countingRun(ctx, cmd, ended, progress, u, func() (err error) {
+	recorder := newThreadRecorder()
+	defer recorder.close()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	pid, ending := 0, uint64(0)
+	var recordErr error
+	started := func(id int) {
+		pid, recordErr = id, recorder.start(id)
+		go func() {
+			defer close(stopped)
+			if recordErr != nil {
+				return
+			}
+			tick := time.NewTicker(time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-tick.C:
+					recorder.read()
+				case <-stop:
+					recorder.read()
+					return
+				}
+			}
+		}()
+	}
+	err = countingRun(ctx, cmd, ended, progress, u, started, func() (err error) {
+		ending = monotonic()
 		if events, wall, until, err = readWaits(u, library); err == nil {
 			stacks, err = readStacks(u, library)
 		}
 		return err
 	})
+	close(stop)
+	if pid != 0 {
+		<-stopped
+	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var addresses []uint64
 	for _, s := range stacks {
@@ -112,9 +142,17 @@ func (d *debugger) measureWaits(ctx context.Context, program string, how launchO
 	if until > 0 {
 		wall = until
 	}
-	result := addWaits(findPlaces(u, d.folder, addresses), stacks, events, wall)
+	places := findPlaces(u, d.folder, addresses)
+	var threads *threadRecord
+	if recordErr == nil {
+		recorder.u.complete = true
+		if threads, recordErr = newThreadRecord(recorder, d.folder, pid, ending, events, stacks, places); recordErr == nil {
+			threads.wall = wall
+		}
+	}
+	result := addWaits(places, stacks, events, wall, nil)
 	result.until = until
-	return result, nil
+	return result, threads, nil
 }
 
 // readWaits returns the events, and how long the program has run. until is set
@@ -160,8 +198,12 @@ func readWaits(u *unwinder, library string) (events []waitEvent, wall, until tim
 	return events, time.Duration(now - began), until, nil
 }
 
-// addWaits adds up the events for every function and line in the folder.
-func addWaits(places *codePlaces, stacks map[uint32]recordedStack, events []waitEvent, wall time.Duration) *waitTimes {
+// addWaits adds up the events for every function and line in the folder. within
+// returns how much of the time of a thread counts, or is nil for all of it.
+func addWaits(places *codePlaces, stacks map[uint32]recordedStack, events []waitEvent, wall time.Duration, within func(thread uint32, from, to uint64) time.Duration) *waitTimes {
+	if within == nil {
+		within = func(_ uint32, from, to uint64) time.Duration { return time.Duration(to - from) }
+	}
 	type origin struct {
 		reason string
 		in     codeCaller // the innermost place in the folder
@@ -196,13 +238,16 @@ func addWaits(places *codePlaces, stacks map[uint32]recordedStack, events []wait
 		if e.kind == waitWake {
 			continue
 		}
+		total := within(e.thread, e.start, e.end)
+		if total == 0 && e.end > e.start {
+			continue
+		}
 		t := stackWaits[e.stack]
 		if t == nil {
 			t = newWaitTally()
 			stackWaits[e.stack] = t
 		}
 		o := originOf(e)
-		total := time.Duration(e.end - e.start)
 		t.time += total
 		t.count++
 		t.threads[e.thread] = true
@@ -230,9 +275,10 @@ func addWaits(places *codePlaces, stacks map[uint32]recordedStack, events []wait
 				to = e.end // and the time to wake up
 			}
 			if by := originOf(list[i]); by.ok {
-				t.holders[by.in] += time.Duration(to - from)
+				held := within(e.thread, from, to)
+				t.holders[by.in] += held
 				if by.in.Name != "" {
-					blocked[sourceLine{by.in.Path, by.in.Line}] += time.Duration(to - from)
+					blocked[sourceLine{by.in.Path, by.in.Line}] += held
 				}
 			}
 			from = to

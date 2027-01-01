@@ -2,7 +2,8 @@
 
 // After a profile, this takes the place of the variables: the functions that
 // did the most work themselves, and how the program got to the chosen one.
-function createHotspots(jump) {
+// selection returns the part of the run to show, for the server.
+function createHotspots(jump, selection) {
   const list = document.getElementById("hot");
   const way = document.getElementById("way");
   const wayTitle = document.getElementById("way-title");
@@ -67,11 +68,11 @@ function createHotspots(jump) {
   return {
     async update() {
       const id = ++latest;
-      const { functions, average, waits, threads } = await request("/api/hotspots").catch(() => ({ functions: [], waits: [] }));
+      const { functions, average, waits, threads } = await request(`/api/hotspots?${new URLSearchParams(selection())}`).catch(() => ({ functions: [], waits: [] }));
       if (id !== latest) return;
       showWaits(waits, threads);
       if (!functions.length) {
-        list.replaceChildren(element("p", "", "The profile has no samples in your code. If the program is short, Repeat can help."));
+        list.replaceChildren(element("p", "", Object.keys(selection()).length ? "None of your code ran here." : "The profile has no samples in your code. If the program is short, Repeat can help."));
         choose(null);
         return;
       }

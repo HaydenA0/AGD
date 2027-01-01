@@ -27,22 +27,24 @@ const hotLine = 0.01
 
 // timing is the time that a function or a line took, with all that it called.
 type timing struct {
-	Line         int          `json:"line"`
-	Name         string       `json:"name,omitempty"` // of a function
-	Ms           float64      `json:"ms"`
-	Percent      float64      `json:"percent"` // of the program's time
-	Samples      int          `json:"samples"`
-	AllocatingMs float64      `json:"allocatingMs,omitempty"` // the part of Ms that went into allocating and freeing memory
-	Calls        uint64       `json:"calls,omitempty"`        // of a function, in one run; 0 if unknown
-	Allocations  *allocations `json:"allocations,omitempty"`  // in one run; nil if there are none, or unknown
-	Runs         *lineRuns    `json:"runs,omitempty"`         // of a line; nil if unknown
-	Misses       *misses      `json:"misses,omitempty"`       // the same
-	Returned     *returned    `json:"returned,omitempty"`     // by a function; nil if unknown
-	Conditions   []condition  `json:"conditions,omitempty"`   // the ifs that begin on a line
-	Waits        *waits       `json:"waits,omitempty"`        // nil if there are none, or unknown
-	IsFunction   bool         `json:"function,omitempty"`
-	Before       *comparison  `json:"before,omitempty"`  // nil if there is nothing to compare with
-	Earlier      []float64    `json:"earlier,omitempty"` // the times of a function in the runs before, the latest first
+	Line         int           `json:"line"`
+	Name         string        `json:"name,omitempty"` // of a function
+	Ms           float64       `json:"ms"`
+	Percent      float64       `json:"percent"` // of the program's time
+	Samples      int           `json:"samples"`
+	AllocatingMs float64       `json:"allocatingMs,omitempty"` // the part of Ms that went into allocating and freeing memory
+	Calls        uint64        `json:"calls,omitempty"`        // of a function, in one run; 0 if unknown
+	Allocations  *allocations  `json:"allocations,omitempty"`  // in one run; nil if there are none, or unknown
+	Runs         *lineRuns     `json:"runs,omitempty"`         // of a line; nil if unknown
+	Misses       *misses       `json:"misses,omitempty"`       // the same
+	Returned     *returned     `json:"returned,omitempty"`     // by a function; nil if unknown
+	Conditions   []condition   `json:"conditions,omitempty"`   // the ifs that begin on a line
+	Threads      []threadShare `json:"threads,omitempty"`      // who ran it, if there are several
+	Waits        *waits        `json:"waits,omitempty"`        // nil if there are none, or unknown
+	IsFunction   bool          `json:"function,omitempty"`
+	Ran          bool          `json:"ran,omitempty"`     // whether the line of a function has code that ran, as when it is a single line
+	Before       *comparison   `json:"before,omitempty"`  // nil if there is nothing to compare with
+	Earlier      []float64     `json:"earlier,omitempty"` // the times of a function in the runs before, the latest first
 }
 
 // profile is where a program spent its time.
@@ -58,8 +60,9 @@ type profile struct {
 	ms        float64       // of the whole program; of the folder's code if it is an average
 	cpu       time.Duration // the whole run, if it is a single one
 	samples   int
-	threads   bool   // whether there were several
-	message   string // about the run, without the comparison
+	threads   bool                         // whether there were several
+	shares    map[sourceLine][]threadShare // only for a part of a threadRecord
+	message   string                       // about the run, without the comparison
 
 	// For the comparison with other runs. info is nil if that makes no sense.
 	info         *runInfo
@@ -76,6 +79,7 @@ type runCounts struct {
 	allocations *allocationCounts // nil until they are counted
 	code        *codeCounts       // the same
 	misses      *missCounts       // the same, or if the program is too short
+	threads     *threadRecord     // the same
 	waits       *waitTimes        // the same, or if the program has only one thread
 
 	// How much slower the program was while counting, or 0
@@ -224,13 +228,18 @@ func (d *debugger) addCounts(ctx context.Context, p *profile, t *target, program
 	}
 	if p.threads {
 		// Threads that don't wait are about as fast as before.
-		run := &progress{d: d, what: "Measuring how long threads wait", timed: p.cpu.Seconds(), slowdown: 1.05}
+		run := &progress{d: d, what: "Recording what the threads do", timed: p.cpu.Seconds(), slowdown: 1.05}
 		d.update(func(st *debugState) { st.Message = run.text(0) })
-		waits, err := d.measureWaits(ctx, program, how, input, p.ended, run)
+		waits, threads, err := d.measureWaits(ctx, program, how, input, p.ended, run)
 		if err == nil {
-			counts.waits = waits
+			if threads != nil {
+				threads.began = p.began
+			} else {
+				message = ". The times of the threads are not known"
+			}
+			counts.waits, counts.threads = waits, threads
 			if waits.until > 0 {
-				message = ". The threads waited so often that only the first " + duration(waits.until) + " of it are shown"
+				message += ". The threads waited so often that only the first " + duration(waits.until) + " of it are shown"
 			}
 			show(counts)
 		} else if ctx.Err() == nil {
@@ -283,13 +292,18 @@ func (d *debugger) addCounts(ctx context.Context, p *profile, t *target, program
 
 // countingRun runs the program to its end, and calls read just before that
 // with everything still in memory. The run has to end like the profiled one.
-func countingRun(ctx context.Context, cmd *exec.Cmd, ended syscall.WaitStatus, progress *progress, u *unwinder, read func() error) error {
+func countingRun(ctx context.Context, cmd *exec.Cmd, ended syscall.WaitStatus, progress *progress, u *unwinder, started func(pid int), read func() error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	readErr := errors.New("the program ended too suddenly")
 	done := make(chan struct{})
 	defer close(done)
-	err := runUntilExit(ctx, cmd, func(pid int) { go progress.watch(pid, done) }, func(pid int) {
+	err := runUntilExit(ctx, cmd, func(pid int) {
+		if started != nil {
+			started(pid) // before its first instruction
+		}
+		go progress.watch(pid, done)
+	}, func(pid int) {
 		if readErr = u.attach(pid); readErr == nil {
 			u.load()
 			readErr = read()
@@ -663,21 +677,22 @@ func stackOfKey(key string) []uint64 {
 // times are the average of the runs. With several, the percentages leave out
 // the time outside of the folder's code: that is for starting the program.
 func (c *stackCounter) profile(u *unwinder, folder string, runs int) *profile {
-	stacks := map[string][]uint64{}
 	var addresses []uint64
 	for key := range c.counts {
-		stack := stackOfKey(key)
-		stacks[key] = stack
-		addresses = append(addresses, stack...)
+		addresses = append(addresses, stackOfKey(key)...)
 	}
 	places := findPlaces(u, folder, addresses)
-	allocating := places.allocating()
+	return c.profileWith(places, places.allocating(), runs)
+}
+
+// profileWith is profile for places that are known already.
+func (c *stackCounter) profileWith(places *codePlaces, allocating func(uint64, bool) bool, runs int) *profile {
 	functions, lines, own := map[sourceLine]tally{}, map[sourceLine]tally{}, map[sourceLine]tally{}
 	inFunctions, inLines := map[sourceLine]tally{}, map[sourceLine]tally{} // the part of it for allocating
 	names := map[sourceLine]string{}
 	hot := &hotCounter{map[sourceLine]*hotTally{}}
 	for key, count := range c.counts {
-		stack := stacks[key]
+		stack := stackOfKey(key)
 		hot.add(places, stack, count)
 		from := len(stack) // whoever is from here on called an allocating function
 		for i, address := range stack {
@@ -716,7 +731,9 @@ func (c *stackCounter) profile(u *unwinder, folder string, runs int) *profile {
 		return timing{Line: k.line, Name: names[k], Ms: milliseconds(count), Percent: 100 * share(count), Samples: count.samples, AllocatingMs: milliseconds(allocating)}
 	}
 	for k, count := range functions {
-		p.functions[k.path] = append(p.functions[k.path], entry(k, count, inFunctions[k]))
+		e := entry(k, count, inFunctions[k])
+		_, e.Ran = lines[k]
+		p.functions[k.path] = append(p.functions[k.path], e)
 	}
 	for k, count := range lines {
 		if _, isFunction := functions[k]; isFunction {
@@ -744,11 +761,10 @@ func (c *stackCounter) profile(u *unwinder, folder string, runs int) *profile {
 	return p
 }
 
-// profileOf returns the last profile's times in a file of the folder.
-func (d *debugger) profileOf(root *os.Root, path string) fileProfile {
-	d.mu.Lock()
-	p := d.profile
-	d.mu.Unlock()
+// profileOf returns the last profile's times in a file of the folder, or those
+// of a part of the run.
+func (d *debugger) profileOf(root *os.Root, path string, part ...selection) fileProfile {
+	p := d.selectedProfile(part)
 	result := fileProfile{Functions: []timing{}, Lines: []timing{}, Details: []timing{}}
 	if p == nil {
 		return result
@@ -763,6 +779,13 @@ func (d *debugger) profileOf(root *os.Root, path string) fileProfile {
 		return result
 	}
 	p.compare(root, path, details)
+	shares := p.shares
+	if t := p.counts.threads; t != nil {
+		shares = t.profile(everything).shares
+	}
+	for i := range details {
+		details[i].Threads = shares[sourceLine{path, details[i].Line}]
+	}
 	result.Details = details
 	for _, t := range details {
 		if !t.IsFunction && (t.Waits != nil && t.Waits.Shown || t.Misses != nil && (t.Misses.BranchesMatter || t.Misses.MemoryMatters) || slices.ContainsFunc(p.lines[path], func(l timing) bool { return l.Line == t.Line })) {

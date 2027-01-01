@@ -104,7 +104,7 @@ func (d *debugger) countCalls(ctx context.Context, t target, program string, how
 	u := newUnwinder()
 	defer u.close()
 	counters := make([]byte, table.size)
-	err = countingRun(ctx, cmd, ended, progress, u, func() error {
+	err = countingRun(ctx, cmd, ended, progress, u, nil, func() error {
 		for _, m := range u.modules {
 			if m.path == counted {
 				_, err := u.memory.ReadAt(counters, int64(table.address+m.bias))

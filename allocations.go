@@ -58,7 +58,7 @@ func (d *debugger) countAllocations(ctx context.Context, program string, how lau
 	u := newUnwinder()
 	defer u.close()
 	var stacks map[uint32]recordedStack
-	err = countingRun(ctx, cmd, ended, progress, u, func() (err error) {
+	err = countingRun(ctx, cmd, ended, progress, u, nil, func() (err error) {
 		stacks, err = readStacks(u, library)
 		return err
 	})

@@ -74,8 +74,13 @@ async function startDebugUI(editor) {
   const profileButton = document.getElementById("profile");
   const repeatButton = document.getElementById("repeat");
   const jump = setUpDefinitions(editor, (text) => { statusText.textContent = statusText.title = text ?? state.message ?? ""; }, () => history.close());
-  const hotspots = createHotspots(jump);
+  const hotspots = createHotspots(jump, () => threads.selection());
   const history = createHistory(jump);
+  const threads = createThreads(jump, {
+    isShown: choices.showThreads !== false,
+    onShow: (shown) => { choices.showThreads = shown; save(); },
+    onSelect: () => { showTimes(); hotspots.update(); },
+  });
   let profiles = null; // state.profiles of the one on screen
   let counted = 0;
 
@@ -241,7 +246,7 @@ async function startDebugUI(editor) {
     const model = editor.getModel();
     let profile;
     try {
-      profile = await request(`/api/profile?path=${encodeURIComponent(path ?? "")}`);
+      profile = await request(`/api/profile?${new URLSearchParams({ path: path ?? "", ...threads.selection() })}`);
     } catch {
       return; // the connection's own message says what is wrong
     }
@@ -253,6 +258,9 @@ async function startDebugUI(editor) {
       options: { hoverMessage: { value: describeLine(t, average) } },
     })).filter((h) => h.options.hoverMessage.value) : [];
     const marks = [...functions, ...lines];
+    const tints = model ? threads.decorate(marks.filter(inFile), details.filter(inFile)) : [];
+    const cursor = editor.getPosition();
+    const wasVisible = cursor && editor.getVisibleRanges().some((range) => range.startLineNumber <= cursor.lineNumber && cursor.lineNumber <= range.endLineNumber);
     times.set(model ? marks.filter(inFile).flatMap((t) => {
       const isFunction = functions.includes(t);
       const old = isFunction ? formatBefore(t, average) : null;
@@ -264,9 +272,11 @@ async function startDebugUI(editor) {
       const texts = [timing && ghost(timing, heat), old && ghost(old.text, old.heat), missed && ghost(missed, " missed"), waited && ghost(waited, " waiting")].filter(Boolean);
       const range = new monaco.Range(t.line, column, t.line, column);
       return texts.map((text) => ({ range, options: { showIfCollapsed: true, before: text } }));
-    }).concat(hovers) : []);
+    }).concat(hovers, tints) : []);
     // A time behind a long line must not end up outside of the window.
     editor.updateOptions({ wordWrap: functions.length + lines.length ? "on" : "off" });
+    // The new texts can push the line where the user is out of the window.
+    if (wasVisible) editor.revealLineInCenterIfOutsideViewport(cursor.lineNumber);
     if (changed) statusText.textContent = statusText.title = `${path} was changed after it was profiled. Profile again to see its times.`;
     if (!isNew || !hottest.path || functions.length || lines.length) return;
     revealLine = hottest;
@@ -506,19 +516,20 @@ async function startDebugUI(editor) {
 
     // The debugger needs the panels while a program is stopped or steps.
     document.querySelector("aside").classList.toggle("profiled", state.profiles > 0 && state.status !== "stopped" && !stop);
+    threads.setVisible(state.profiles > 0 && state.status !== "stopped" && !stop);
     if (profiles !== state.profiles) {
       const isNew = profiles !== null;
       profiles = state.profiles;
       counted = state.counted;
       if (profiles) {
-        showTimes(isNew);
+        threads.update(true).then(() => showTimes(isNew)); // the lines have the colors of the threads
         showBenchmark();
         hotspots.update();
         history.reload();
       }
     } else if (state.counted !== counted) { // the same profile, now with the calls
       counted = state.counted;
-      showTimes();
+      threads.update(false).then(() => showTimes());
       showBenchmark();
       hotspots.update();
       history.reload();

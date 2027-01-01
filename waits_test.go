@@ -198,7 +198,7 @@ func TestWaitsManyHolders(t *testing.T) {
 		{ms(101), 0, lock, 2, 2, waitWake},       // after
 		{ms(200), ms(210), 256, 1, 4, waitMutex}, // nobody is known
 	}
-	got := addWaits(places, stacks, events, time.Second)
+	got := addWaits(places, stacks, events, time.Second, nil)
 	w := got.lines[sourceLine{"m.c", 5}]
 	if w.Ms != 100 || w.Count != 2 || w.Threads != 2 || len(w.Holders) != 2 || w.Holders[0].Name != "b" || w.Holders[0].Ms != 70 || w.Holders[0].Percent != 70 || w.Holders[1].Ms != 20 {
 		t.Errorf("%+v", w)

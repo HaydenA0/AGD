@@ -33,7 +33,6 @@ EXPORT struct {
 // How many threads wait, by a hash of the address. Nobody has to know about the
 // release of a lock that nobody waits for.
 static uint32_t waiting[SLOTS];
-static uint32_t threads;
 THREAD uint32_t thread;
 THREAD struct event *unused; // one that turned out to be no wait
 
@@ -65,7 +64,7 @@ static struct event *record(int kind, uintptr_t address, uintptr_t caller, uintp
     }
     if (e != NULL) {
       e->end = 0;
-      if (thread == 0) thread = __atomic_add_fetch(&threads, 1, __ATOMIC_RELAXED);
+      if (thread == 0) thread = gettid();
       e->address = address;
       e->stack = s - all.stacks;
       e->start = now();

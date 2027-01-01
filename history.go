@@ -322,7 +322,7 @@ func (p *profile) savedFile(root *os.Root, path string) savedFile {
 	_, details := p.details(path)
 	for _, t := range details {
 		// These are not compared, and waits differ too much between runs.
-		t.Waits, t.Misses, t.Returned, t.Conditions = nil, nil, nil, nil
+		t.Waits, t.Misses, t.Returned, t.Conditions, t.Ran = nil, nil, nil, nil, false
 		if t.Line > len(text) {
 			continue
 		}

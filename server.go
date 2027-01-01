@@ -81,7 +81,19 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		w.Write(data)
 	})
 	mux.HandleFunc("GET /api/hotspots", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, dbg.hotspots(root), nil)
+		reply(w, dbg.hotspots(root, selectionOf(r.URL.Query())), nil)
+	})
+	mux.HandleFunc("GET /api/threads", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, dbg.threadPicture(), nil)
+	})
+	mux.HandleFunc("GET /api/threads/line", func(w http.ResponseWriter, r *http.Request) {
+		ms, err := strconv.ParseFloat(r.URL.Query().Get("ms"), 64)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		place, err := dbg.lineAt(root, selectionOf(r.URL.Query()), time.Duration(ms*1e6))
+		reply(w, place, err)
 	})
 	mux.HandleFunc("GET /api/history", func(w http.ResponseWriter, r *http.Request) {
 		benchmarks, err := savedBenchmarks(dbg.folder)
@@ -188,7 +200,7 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 	})
 	mux.HandleFunc("GET /api/profile", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(dbg.profileOf(root, queryPath(r)))
+		json.NewEncoder(w).Encode(dbg.profileOf(root, queryPath(r), selectionOf(r.URL.Query())))
 	})
 	mux.HandleFunc("POST /api/debug/resume", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

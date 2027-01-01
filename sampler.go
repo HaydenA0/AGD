@@ -59,6 +59,10 @@ type sampler struct {
 	// shortest and three times that, which reaches some moments more often than
 	// others. The time of a sample makes up for that, see weight.
 	shortest time.Duration // 0 to use samplePeriod
+
+	// Whether to tell when each thread runs, and where. Only threadRecorder can
+	// read that.
+	timeline bool
 }
 
 // weight returns the time that a sample stands for, if it came after the
@@ -208,6 +212,13 @@ func (s *sampler) open(pid int) error {
 		little.PutUint64(attributes[24:], 1<<1|1<<4|1<<12|1<<13)
 		little.PutUint32(attributes[88:], stackSize/2) // as there are more samples
 	}
+	if s.timeline {
+		// PERF_SAMPLE_TID, _TIME and _CPU. The others also get these, by
+		// sample_id_all. Further comm, use_clockid and context_switch.
+		little.PutUint64(attributes[24:], 1<<1|1<<2|1<<7|1<<12|1<<13)
+		little.PutUint64(attributes[40:], little.Uint64(attributes[40:])|1<<9|1<<18|1<<25|1<<26)
+		little.PutUint32(attributes[92:], 1) // CLOCK_MONOTONIC
+	}
 	cpus, err := onlineCPUs()
 	if err != nil {
 		return err
@@ -290,12 +301,17 @@ func (s *sampler) read(each func(*sample)) {
 	}
 }
 
-// PERF_RECORD_LOST, _FORK and _SAMPLE
-const recordLost, recordFork, recordSample = 2, 7, 9
+// PERF_RECORD_LOST, _COMM, _EXIT, _FORK, _SAMPLE and _SWITCH
+const recordLost, recordName, recordExit, recordFork, recordSample, recordSwitch = 2, 3, 4, 7, 9, 14
 
 // read passes on the records that have arrived. They are only valid during the
 // callback, and are kept in record.
 func (r ring) read(record *[1 << 16]byte, each func(kind uint32, body []byte)) {
+	r.readMisc(record, func(kind uint32, _ uint16, body []byte) { each(kind, body) })
+}
+
+// readMisc also passes on the flags of each record.
+func (r ring) readMisc(record *[1 << 16]byte, each func(kind uint32, misc uint16, body []byte)) {
 	head := (*uint64)(unsafe.Pointer(&r.memory[1024]))
 	tail := (*uint64)(unsafe.Pointer(&r.memory[1032]))
 	data := r.memory[os.Getpagesize():]
@@ -311,7 +327,7 @@ func (r ring) read(record *[1 << 16]byte, each func(kind uint32, body []byte)) {
 		copy(record[n:size], data)
 		at += size
 		atomic.StoreUint64(tail, at)
-		each(binary.LittleEndian.Uint32(record[:]), record[8:size])
+		each(binary.LittleEndian.Uint32(record[:]), binary.LittleEndian.Uint16(record[4:]), record[8:size])
 	}
 }
 
