@@ -57,6 +57,9 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #toolbar button:disabled { opacity: 0.4; cursor: default; }
 #status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+#divider { width: 5px; flex: none; background: #3c3c3c; cursor: col-resize; touch-action: none; }
+#divider:hover { background: #007acc; }
+
 aside {
   width: 320px;
   flex: none;

@@ -124,6 +124,18 @@ function startDebugUI(editor) {
     }
   }
 
+  // Dragging the divider resizes the right panel.
+  const divider = document.getElementById("divider");
+  divider.onpointerdown = (event) => {
+    event.preventDefault();
+    divider.setPointerCapture(event.pointerId);
+  };
+  divider.onpointermove = (event) => {
+    if (!divider.hasPointerCapture(event.pointerId)) return;
+    const width = Math.min(Math.max(window.innerWidth - event.clientX, 150), window.innerWidth * 0.7);
+    document.querySelector("aside").style.width = `${width}px`;
+  };
+
   document.getElementById("toolbar").onsubmit = async (event) => {
     event.preventDefault();
     const program = programInput.value.trim();
