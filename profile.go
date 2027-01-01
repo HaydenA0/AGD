@@ -371,7 +371,11 @@ func (d *debugger) measure(ctx context.Context, b *building, program string, how
 	p.ended, p.threads = usage.Sys().(syscall.WaitStatus), s.threads
 	cpu := usage.UserTime() + usage.SystemTime()
 	p.cpu = cpu
-	message = fmt.Sprintf("Ran %s, %s of it on the CPU", duration(max(wall, cpu)), duration(cpu))
+	if p.threads && cpu > wall {
+		message = fmt.Sprintf("Ran %s, and used the CPU for %s in all threads together", duration(wall), duration(cpu))
+	} else {
+		message = fmt.Sprintf("Ran %s, %s of it on the CPU", duration(max(wall, cpu)), duration(cpu))
+	}
 	// The kernel only estimates this part, which takes some time to get right.
 	if kernel := usage.SystemTime(); kernel > max(wall/20, 10*time.Millisecond) {
 		message += fmt.Sprintf(" (%s in the kernel, not shown)", duration(kernel))
