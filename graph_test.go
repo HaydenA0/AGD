@@ -111,7 +111,7 @@ func (g graphData) count(title string) int {
 
 func TestGraphExample(t *testing.T) {
 	t.Parallel()
-	source, err := os.ReadFile("example/main.c")
+	source, err := os.ReadFile("testdata/structures.c")
 	if err != nil {
 		t.Fatal(err)
 	}
