@@ -44,36 +44,63 @@ func stateFolder() (string, error) {
 	return filepath.Join(state, "agd"), nil
 }
 
-// loadProject returns the remembered breakpoints, moved along with their
-// lines, and choices. Without any it returns empty ones.
-func (d *debugger) loadProject(root *os.Root) (map[string][]int, json.RawMessage, error) {
-	lines := map[string][]int{}
-	path, err := projectFile(d.folder)
+// readProject returns an empty project if nothing is remembered.
+func readProject(folder string) (project, string, error) {
+	p := project{Folder: folder, Breakpoints: map[string][]breakpoint{}}
+	path, err := projectFile(folder)
 	if err != nil {
-		return nil, nil, err
+		return p, "", err
 	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return lines, nil, nil
+		return p, path, nil
 	} else if err != nil {
+		return p, "", err
+	}
+	if err := json.Unmarshal(data, &p); err != nil {
+		return p, "", fmt.Errorf("%s: %w", path, err)
+	}
+	return p, path, nil
+}
+
+func (p *project) write(path string) error {
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writePrivate(path, data)
+}
+
+// loadProject returns the remembered breakpoints and choices. Breakpoints move
+// along with their lines if a file was edited, and that is remembered too.
+func (d *debugger) loadProject(root *os.Root) (map[string][]int, json.RawMessage, error) {
+	lines := map[string][]int{}
+	p, path, err := readProject(d.folder)
+	if err != nil {
 		return nil, nil, err
 	}
-	var p project
-	if err := json.Unmarshal(data, &p); err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", path, err)
-	}
+	changed := false
 	for file, breakpoints := range p.Breakpoints {
 		text, err := readLines(root, file)
-		if err != nil {
-			continue // deleted or renamed
+		if err != nil || len(text) == 1 && text[0] == "" {
+			continue // deleted or renamed, or an editor is just writing it
 		}
+		var moved []breakpoint
 		for _, b := range breakpoints {
 			if line := findLine(text, b); line > 0 && !slices.Contains(lines[file], line) {
 				lines[file] = append(lines[file], line)
+				moved = append(moved, breakpoint{line, strings.TrimSpace(text[line-1])})
 			}
 		}
+		if !slices.Equal(moved, breakpoints) {
+			p.Breakpoints[file] = moved
+			changed = true
+		}
 	}
-	return lines, p.Choices, nil
+	if changed {
+		err = p.write(path)
+	}
+	return lines, p.Choices, err
 }
 
 // findLine returns the line with the breakpoint's text that is closest to
@@ -98,28 +125,40 @@ func readLines(root *os.Root, path string) ([]string, error) {
 	return strings.Split(string(data), "\n"), err
 }
 
-func (d *debugger) saveProject(root *os.Root, lines map[string][]int, choices json.RawMessage) error {
-	path, err := projectFile(d.folder)
-	if err != nil {
+// saveProject remembers the breakpoints and choices. shown has the text of
+// lines the way the page shows them, because the files can be newer.
+func (d *debugger) saveProject(root *os.Root, lines map[string][]int, shown map[string]map[int]string, choices json.RawMessage) error {
+	old, path, err := readProject(d.folder)
+	if path == "" {
 		return err
 	}
 	p := project{d.folder, map[string][]breakpoint{}, choices}
+	for file, breakpoints := range old.Breakpoints {
+		if _, err := root.Stat(file); err != nil { // it may come back
+			p.Breakpoints[file] = breakpoints
+		}
+	}
 	for file, numbers := range lines {
 		text, err := readLines(root, file)
 		if err != nil {
 			continue
 		}
 		for _, n := range numbers {
-			if n >= 1 && n <= len(text) {
-				p.Breakpoints[file] = append(p.Breakpoints[file], breakpoint{n, strings.TrimSpace(text[n-1])})
+			b := breakpoint{Line: n}
+			known := slices.IndexFunc(old.Breakpoints[file], func(b breakpoint) bool { return b.Line == n })
+			if line, ok := shown[file][n]; ok {
+				b.Text = strings.TrimSpace(line)
+			} else if known >= 0 {
+				b = old.Breakpoints[file][known]
+			} else if n >= 1 && n <= len(text) {
+				b.Text = strings.TrimSpace(text[n-1])
+			} else {
+				continue
 			}
+			p.Breakpoints[file] = append(p.Breakpoints[file], b)
 		}
 	}
-	data, err := json.MarshalIndent(p, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writePrivate(path, data)
+	return p.write(path)
 }
 
 // splitArguments splits a line into arguments like a shell does. Only spaces,

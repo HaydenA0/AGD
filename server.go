@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -51,11 +52,19 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		json.NewEncoder(w).Encode(listing{folder, entries})
 	})
 	mux.HandleFunc("GET /api/file", func(w http.ResponseWriter, r *http.Request) {
+		// Taken before reading, so that a later change can't be missed.
+		version := fileVersion(root, queryPath(r))
+		w.Header().Set("Cache-Control", "no-store")
+		if version != "" && r.Header.Get("If-None-Match") == version {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		data, err := readFile(root, queryPath(r))
 		if err != nil {
 			fail(w, err)
 			return
 		}
+		w.Header().Set("ETag", version)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write(data)
 	})
@@ -252,10 +261,13 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		json.NewEncoder(w).Encode(remembered{breakpoints, choices})
 	})
 	mux.HandleFunc("PUT /api/project", func(w http.ResponseWriter, r *http.Request) {
-		var body remembered
+		var body struct {
+			remembered
+			Shown map[string]map[int]string `json:"shown"`
+		}
 		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
 		if err == nil {
-			err = dbg.saveProject(root, body.Breakpoints, body.Choices)
+			err = dbg.saveProject(root, body.Breakpoints, body.Shown, body.Choices)
 		}
 		if err != nil {
 			fail(w, err)
@@ -400,6 +412,19 @@ func listDir(root *os.Root, name string) ([]entry, error) {
 		return a.Name < b.Name
 	})
 	return entries, nil
+}
+
+// fileVersion changes whenever the file does, also if an editor replaces it.
+func fileVersion(root *os.Root, name string) string {
+	info, err := root.Stat(name)
+	if err != nil {
+		return ""
+	}
+	inode := uint64(0)
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		inode = stat.Ino
+	}
+	return fmt.Sprintf(`"%x-%x-%x"`, info.ModTime().UnixNano(), info.Size(), inode)
 }
 
 func readFile(root *os.Root, name string) ([]byte, error) {

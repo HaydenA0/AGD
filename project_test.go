@@ -56,7 +56,7 @@ func TestRememberProject(t *testing.T) {
 	if got := load(); got != "map[] null" && got != "map[] " {
 		t.Errorf("nothing remembered: %s", got)
 	}
-	if err := dbg.saveProject(root, map[string][]int{"a.c": {2, 3, 99}, "gone.c": {1}, "../x": {1}}, []byte(`{"program":"p"}`)); err != nil {
+	if err := dbg.saveProject(root, map[string][]int{"a.c": {2, 3, 99}, "gone.c": {1}, "../x": {1}}, nil, []byte(`{"program":"p"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if got := load(); got != `map[a.c:[2 3] gone.c:[1]] {"program": "p"}` && got != "map[a.c:[2 3] gone.c:[1]] {\n    \"program\": \"p\"\n  }" {
@@ -68,5 +68,31 @@ func TestRememberProject(t *testing.T) {
 	lines, _, err := dbg.loadProject(root)
 	if err != nil || fmt.Sprint(lines) != "map[a.c:[4 3]]" {
 		t.Errorf("changed files: %v, %v", lines, err)
+	}
+
+	// The moves are remembered. An edit that the page doesn't show yet must not
+	// give the lines other texts, and a file that is gone for a moment keeps its
+	// breakpoints.
+	save := func(lines map[string][]int, shown map[string]map[int]string) {
+		t.Helper()
+		if err := dbg.saveProject(root, lines, shown, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("gone.c", "0\nx\n")
+	write("a.c", "0\nnew\nnew\none\n  two\nthree!\n")
+	save(map[string][]int{"a.c": {4, 6}}, map[string]map[int]string{"a.c": {6: "one"}})
+	lines, _, err = dbg.loadProject(root)
+	if err != nil || fmt.Sprint(lines) != "map[a.c:[5 4]]" {
+		t.Errorf("after an edit that is not shown: %v, %v", lines, err)
+	}
+	save(map[string][]int{"gone.c": {2}}, nil)
+	os.Remove(filepath.Join(folder, "gone.c"))
+	save(map[string][]int{}, nil)
+	write("gone.c", "")
+	dbg.loadProject(root)
+	write("gone.c", "0\n1\nx\n")
+	if lines, _, err = dbg.loadProject(root); err != nil || fmt.Sprint(lines) != "map[gone.c:[3]]" {
+		t.Errorf("after a file came back: %v, %v", lines, err)
 	}
 }

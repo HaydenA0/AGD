@@ -328,3 +328,6 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 }
 .breakpoint.skip-target::before { background: #ffcc00; }
 .stopped-line { background: #4b4b18; }
+
+.changed-lines { background: #2f5d3a; animation: changed-lines 1.5s ease-in forwards; }
+@keyframes changed-lines { to { background: transparent; } }

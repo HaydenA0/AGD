@@ -21,16 +21,29 @@ async function startDebugUI(editor) {
     document.getElementById("variables"), document.getElementById("variables-title"));
   const outputPanel = document.getElementById("output");
 
-  const breakpoints = remembered.breakpoints; // { path: [line, ...] }
+  let breakpoints = remembered.breakpoints; // { path: [line, ...] }
   programInput.value = choices.program ?? "";
   let saving = Promise.resolve();
   function save() {
-    const body = JSON.stringify({ breakpoints, choices });
+    // The text of the lines, to find them again after the file was edited
+    const path = modelPath(), model = editor.getModel();
+    const shown = {};
+    if (path) {
+      shown[path] = Object.fromEntries((breakpoints[path] ?? []).filter((line) => line <= model.getLineCount())
+        .map((line) => [line, model.getLineContent(line)]));
+    }
+    const body = JSON.stringify({ breakpoints, shown, choices });
     // One after the other, so that the last one wins.
     saving = saving.then(async () => {
       const response = await fetch("/api/project", { method: "PUT", body, keepalive: true });
       if (!response.ok) throw new Error(await response.text());
     }).catch((err) => { statusText.textContent = statusText.title = `Could not save the breakpoints: ${err.message}`; });
+  }
+  // Asks where the breakpoints are now, after files may have been edited.
+  async function movedBreakpoints() {
+    await saving;
+    const moved = await request("/api/project").catch(() => null);
+    return moved?.breakpoints ?? breakpoints;
   }
   programInput.onchange = () => {
     choices.program = programInput.value.trim();
@@ -255,7 +268,7 @@ async function startDebugUI(editor) {
     save();
     draw();
   });
-  editor.onDidChangeModel(() => {
+  editor.onDidChangeModel(async () => {
     draw();
     revealStop();
     times.clear();
@@ -265,6 +278,10 @@ async function startDebugUI(editor) {
       editor.revealLineInCenter(revealLine.line);
       revealLine = null;
     }
+    if (state.status !== "idle") return;
+    // The file may have been edited while another one was open.
+    breakpoints = await movedBreakpoints();
+    draw();
   });
 
   async function post(name, body) {
@@ -518,6 +535,8 @@ async function startDebugUI(editor) {
     const program = programInput.value.trim();
     runButton.disabled = profileButton.disabled = true;
     try {
+      breakpoints = await movedBreakpoints();
+      draw();
       const response = await fetch("/api/debug/start", {
         method: "POST",
         body: JSON.stringify({ target: selectedTarget(), program, arguments: argumentsInput.value, breakpoints, trackMemory: trackBox.checked && language() !== "rust" }),
@@ -587,4 +606,14 @@ async function startDebugUI(editor) {
   const events = new EventSource("/api/debug/events");
   events.onmessage = (event) => showState(JSON.parse(event.data));
   events.onerror = () => { statusText.textContent = "Lost the connection to agd"; };
+  return {
+    isBusy: () => state.status !== "idle",
+    movedBreakpoints,
+    // For when the text in the editor was replaced by a newer one.
+    fileUpdated(moved) {
+      breakpoints = moved;
+      draw();
+      if (profiles) showTimes();
+    },
+  };
 }
