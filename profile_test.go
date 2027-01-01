@@ -1,0 +1,211 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// timeOf returns the part of the time on a line, in percent, or -1.
+func timeOf(timings []timing, line int) float64 {
+	for _, t := range timings {
+		if t.Line == line {
+			return t.Percent
+		}
+	}
+	return -1
+}
+
+func checkTimes(t *testing.T, what string, timings []timing, want map[int]float64) {
+	t.Helper()
+	for line, percent := range want {
+		got := timeOf(timings, line)
+		if percent < 0 && got >= 0 || percent >= 0 && math.Abs(got-percent) > 12 {
+			t.Errorf("%s on line %d: %.0f%%, want about %.0f%%", what, line, got, percent)
+		}
+	}
+	if t.Failed() {
+		t.Logf("%s: %+v", what, timings)
+	}
+}
+
+const profiledProgram = `use std::hint::black_box;
+mod inner;
+fn work(rounds: u64) -> u64 {
+    let mut sum = 0u64;
+    for i in 0..rounds {
+        sum = black_box(sum.wrapping_mul(31) ^ i);
+    }
+    sum
+}
+#[inline(never)]
+fn three(n: u64) -> u64 {
+    work(3 * n)
+}
+#[inline(never)]
+fn big_stack(n: u64) -> u64 {
+    let mut big = [1u64; 20_000];
+    black_box(&mut big);
+    work(n) + big[5]
+}
+#[inline(never)]
+fn recurse(depth: u32, n: u64) -> u64 {
+    if depth == 0 { return work(n); }
+    black_box(recurse(depth - 1, n)) + 1
+}
+fn idle() {
+    std::thread::sleep(std::time::Duration::from_millis(300));
+}
+fn main() {
+    let n: u64 = std::env::args().nth(1).unwrap().parse().unwrap();
+    let mut total = three(n);
+    total += big_stack(n);
+    total += recurse(500, n);
+    idle();
+    total += (0..2).map(|_| {
+        work(n)
+    }).sum::<u64>();
+    total += std::thread::spawn(move || inner::generic(n) + inner::generic(n as u32)).join().unwrap();
+    println!("done {}", total != 1);
+}
+`
+
+func TestProfile(t *testing.T) {
+	dbg := cargoProject(t, "Cargo.toml", manifest("timed", "[profile.release]\nstrip = true\n"), "src/main.rs", profiledProgram,
+		"src/inner.rs", "#[inline(never)]\npub fn generic<T: Into<u64>>(n: T) -> u64 {\n    super::work(n.into())\n}\n")
+	targets, err := cargoTargets(dbg.folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dbg.startProfile("", &targets[0], []string{"60000000"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dbg.start("anything", nil, false); err != errBusy {
+		t.Errorf("starting during a profile: %v", err)
+	}
+	state := waitFor(t, dbg, "idle")
+	if !strings.HasPrefix(state.Message, "Ran ") || state.Output == "" || !strings.HasSuffix(state.Output, "done true\n") || state.Profiles != 1 {
+		t.Fatalf("%q, output %q", state.Message, state.Output)
+	}
+	root, err := os.OpenRoot(dbg.folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	// work runs 9 times as long as its argument says for 1: 3 in three, 1 in
+	// big_stack, 1 in recurse, 2 in the closure and 2 in the thread.
+	p := dbg.profileOf(root, "src/main.rs")
+	checkTimes(t, "function", p.Functions, map[int]float64{3: 100, 11: 33, 15: 11, 21: 11, 25: -1, 28: 78})
+	checkTimes(t, "line", p.Lines, map[int]float64{12: 33, 18: 11, 23: 11, 30: 33, 31: 11, 32: 11, 33: -1, 35: 22})
+	if six := timeOf(p.Lines, 5) + timeOf(p.Lines, 6); six < 85 {
+		t.Errorf("the loop has %.0f%%", six)
+	}
+	if p.Hottest.Path != "src/main.rs" || p.Hottest.Line != 5 && p.Hottest.Line != 6 {
+		t.Errorf("hottest: %+v", p.Hottest)
+	}
+	// Both versions of a generic function count together.
+	checkTimes(t, "function", dbg.profileOf(root, "src/inner.rs").Functions, map[int]float64{2: 22})
+
+	// Changed files don't match the profile any more.
+	later := time.Now().Add(time.Second)
+	if err := os.Chtimes(filepath.Join(dbg.folder, "src", "main.rs"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	if p := dbg.profileOf(root, "src/main.rs"); !p.Changed || len(p.Functions)+len(p.Lines) != 0 {
+		t.Errorf("after a change: %+v", p)
+	}
+}
+
+// C programs are measured as they are. This one has no frame pointers.
+func TestProfileC(t *testing.T) {
+	dbg := build(t, "main.c", `#include <stdio.h>
+#include <stdlib.h>
+volatile unsigned long sink;
+__attribute__((noinline)) void work(unsigned long n) {
+  for (unsigned long i = 0; i < n; i++)
+    sink += i;
+}
+int compare(const void *a, const void *b) {
+  work(200);
+  return *(const int *)a - *(const int *)b;
+}
+int main(void) {
+  char line[20];
+  fgets(line, sizeof line, stdin);
+  printf("got %s", line);
+  fflush(stdout);
+  work(200000000);
+  static int numbers[50000];
+  for (int i = 0; i < 50000; i++) numbers[i] = rand();
+  qsort(numbers, 50000, sizeof *numbers, compare);
+  for (;;)
+    work(1000);
+}
+`, "gcc", "-g", "-O2", "-fomit-frame-pointer")
+	if err := dbg.startProfile("prog", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(what string, ready func(debugState) bool) {
+		t.Helper()
+		for range 300 {
+			if ready(dbg.snapshot()) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%s: %+v", what, dbg.snapshot())
+	}
+	wait("no wait for input", func(st debugState) bool { return st.WaitingInput })
+	if err := dbg.input("hello", false); err != nil {
+		t.Fatal(err)
+	}
+	wait("no output", func(st debugState) bool { return st.Output == "got hello\n" })
+	time.Sleep(1500 * time.Millisecond)
+	dbg.stop()
+	state := dbg.snapshot()
+	if state.Status != "idle" || !strings.HasPrefix(state.Message, "Stopped. Ran ") {
+		t.Errorf("%+v", state)
+	}
+	root, _ := os.OpenRoot(dbg.folder)
+	defer root.Close()
+	p := dbg.profileOf(root, "main.c")
+	checkTimes(t, "function", p.Functions, map[int]float64{4: 100, 12: 100})
+	compared := timeOf(p.Functions, 8)
+	if compared < 3 || math.Abs(timeOf(p.Lines, 20)-compared) > 2 {
+		t.Errorf("qsort has %.0f%%, and compare that it calls %.0f%%", timeOf(p.Lines, 20), compared)
+	}
+	if t.Failed() {
+		fmt.Printf("%+v\n", p)
+	}
+}
+
+func TestProfileFailures(t *testing.T) {
+	t.Parallel()
+	dbg := cargoProject(t, "Cargo.toml", manifest("short", ""), "src/main.rs", "fn main() {\n    std::process::exit(3);\n}\n")
+	targets, err := cargoTargets(dbg.folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dbg.startProfile("", &targets[0], nil); err != nil {
+		t.Fatal(err)
+	}
+	if state := waitFor(t, dbg, "idle"); !strings.HasPrefix(state.Message, "Exited with code 3. Ran ") || !strings.HasSuffix(state.Message, "too short to measure") {
+		t.Errorf("short: %q", state.Message)
+	}
+	if err := os.WriteFile(filepath.Join(dbg.folder, "src", "main.rs"), []byte("fn main() { x }"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := dbg.startProfile("", &targets[0], nil); err != nil {
+		t.Fatal(err)
+	}
+	if state := waitFor(t, dbg, "idle"); state.Message != "Build failed" || !strings.Contains(state.Output, "cannot find value") {
+		t.Errorf("broken: %q, %q", state.Message, state.Output)
+	}
+	if err := dbg.startProfile("missing", nil, nil); err == nil {
+		t.Error("a missing program gave no error")
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,10 +29,11 @@ type target struct {
 	Features []string `json:"features"`
 }
 
-// building is a build that cargo is working on.
+// building is a build that cargo is working on, or a profile.
 type building struct {
 	cancel context.CancelFunc
-	done   chan struct{} // closed when the program runs or the build has failed
+	done   chan struct{}  // closed when the program runs, the build has failed or the profile is there
+	stdin  io.WriteCloser // of the program that is being profiled
 }
 
 func cargo(ctx context.Context, folder string, args ...string) *exec.Cmd {
@@ -155,12 +157,13 @@ func testKind(kinds []string) string {
 
 // cargoBuild builds the target and returns the path of the program, and the
 // folder of its package. What cargo prints is passed to print as it arrives.
-func cargoBuild(ctx context.Context, folder string, t target, print func(string)) (program, home string, err error) {
+func cargoBuild(ctx context.Context, folder string, t target, print func(string), options ...string) (program, home string, err error) {
 	args := []string{"build"}
 	if t.Test != "" {
 		args = []string{"test", "--no-run"}
 	}
 	args = append(args, "--message-format=json-render-diagnostics", "--package="+t.Package)
+	args = append(args, options...)
 	switch {
 	case t.Test != "" && t.Kind == "lib":
 		args = append(args, "--lib")
@@ -213,49 +216,74 @@ func cargoBuild(ctx context.Context, folder string, t target, print func(string)
 	return "", "", errors.New("cargo didn't say where the program is")
 }
 
-// buildAndStart builds the target and then starts it like start. It returns
-// once the build runs; how that goes is part of the state.
-func (d *debugger) buildAndStart(t target, breakpoints map[string][]int, arguments ...string) error {
+// beginBuild reserves the debugger, which does one thing at a time.
+func (d *debugger) beginBuild(message, language string) (context.Context, *building, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &building{cancel: cancel, done: make(chan struct{})}
 	d.mu.Lock()
 	if d.session != nil || d.build != nil {
 		d.mu.Unlock()
 		cancel()
-		return errBusy
+		return nil, nil, errBusy
 	}
 	d.build = b
 	d.mu.Unlock()
 	d.update(func(st *debugState) {
-		*st = debugState{Status: "running", Message: "Building " + t.Label, Language: languageRust}
+		*st = debugState{Status: "running", Message: message, Language: cmp.Or(language, st.Language)}
 	})
+	return ctx, b, nil
+}
+
+func (d *debugger) endBuild(b *building) {
+	b.cancel()
+	d.mu.Lock()
+	d.build = nil
+	d.mu.Unlock()
+}
+
+// launch returns how to run the target. home is the folder of its package.
+func (t target) launch(folder, home string, arguments []string) launchOptions {
+	how := launchOptions{language: languageRust, arguments: arguments, folder: folder}
+	if t.Test != "" {
+		// The same as what "cargo test" does, except for showing the
+		// output at once. One thread keeps libtest out of the way.
+		how.arguments = []string{t.Test, "--exact", "--nocapture", "--include-ignored", "--test-threads=1"}
+		how.folder = home
+		how.environment = map[string]string{"CARGO_MANIFEST_DIR": home}
+	}
+	return how
+}
+
+// buildFailure says why cargoBuild failed.
+func buildFailure(err error) string {
+	if _, failed := errors.AsType[*exec.ExitError](err); failed {
+		return "Build failed"
+	}
+	return "Could not run cargo: " + err.Error()
+}
+
+// buildAndStart builds the target and then starts it like start. It returns
+// once the build runs; how that goes is part of the state.
+func (d *debugger) buildAndStart(t target, breakpoints map[string][]int, arguments ...string) error {
+	ctx, b, err := d.beginBuild("Building "+t.Label, languageRust)
+	if err != nil {
+		return err
+	}
 	go func() {
 		defer close(b.done)
-		defer cancel()
 		program, home, err := cargoBuild(ctx, d.folder, t, d.print)
-		message := "Build failed"
-		if err == nil && ctx.Err() == nil {
-			how := launchOptions{language: languageRust, arguments: arguments, folder: d.folder}
-			if t.Test != "" {
-				// The same as what "cargo test" does, except for showing the
-				// output at once. One thread keeps libtest out of the way.
-				how.arguments = []string{t.Test, "--exact", "--nocapture", "--include-ignored", "--test-threads=1"}
-				how.folder = home
-				how.environment = map[string]string{"CARGO_MANIFEST_DIR": home}
-			}
-			err = d.startProgram(program, breakpoints, false, how)
-			if err != nil {
+		message := ""
+		if err != nil {
+			message = buildFailure(err)
+		} else if ctx.Err() == nil {
+			if err = d.startProgram(program, breakpoints, false, t.launch(d.folder, home, arguments)); err != nil {
 				message = err.Error()
 			}
-		} else if _, failed := errors.AsType[*exec.ExitError](err); err != nil && !failed {
-			message = "Could not run cargo: " + err.Error()
 		}
 		if ctx.Err() != nil {
 			err, message = ctx.Err(), "Stopped"
 		}
-		d.mu.Lock()
-		d.build = nil
-		d.mu.Unlock()
+		d.endBuild(b)
 		if err != nil {
 			d.update(func(st *debugState) {
 				*st = debugState{Status: "idle", Message: message, Output: st.Output, Language: st.Language}

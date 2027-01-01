@@ -57,6 +57,9 @@ async function startDebugUI(editor) {
   let skipTarget = null; // { path, line }, the yellow mark
 
   const decorations = editor.createDecorationsCollection();
+  const times = editor.createDecorationsCollection(); // of the profile
+  const profileButton = document.getElementById("profile");
+  let profiles = null; // state.profiles of the one on screen
 
   function modelPath() {
     return editor.getModel()?.uri.path.slice(1);
@@ -81,6 +84,45 @@ async function startDebugUI(editor) {
     decorations.set(path ? marks : []);
     continueButton.textContent = skipTarget ? `Skip to line ${skipTarget.line}` : "Continue";
   }
+
+  function formatTime({ ms, percent }) {
+    const time = ms >= 10000 ? `${(ms / 1000).toFixed(1)} s` : ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
+    return `${time} (${percent < 1 ? "<1" : Math.round(percent)}%)`;
+  }
+
+  // Shows the times behind the functions and the hot lines of the open file.
+  // After a new profile it goes to the hottest line if this file has no times.
+  async function showTimes(isNew = false) {
+    const path = modelPath();
+    const model = editor.getModel();
+    let profile;
+    try {
+      profile = await request(`/api/profile?path=${encodeURIComponent(path ?? "")}`);
+    } catch {
+      return; // the connection's own message says what is wrong
+    }
+    if (editor.getModel() !== model) return; // another file was opened meanwhile
+    const { functions, lines, hottest, changed } = profile;
+    times.set(model ? [...functions, ...lines].filter((t) => t.line <= model.getLineCount()).map((t) => {
+      const column = model.getLineMaxColumn(t.line);
+      const heat = t.percent >= 50 ? " hot" : t.percent >= 10 ? " warm" : "";
+      return {
+        range: new monaco.Range(t.line, column, t.line, column),
+        options: {
+          showIfCollapsed: true,
+          // Lines don't break at these spaces.
+          after: { content: `    ${formatTime(t)}`.replaceAll(" ", "\u00a0"), inlineClassName: `time${heat}`, cursorStops: monaco.editor.InjectedTextCursorStops.None },
+        },
+      };
+    }) : []);
+    // A time behind a long line must not end up outside of the window.
+    editor.updateOptions({ wordWrap: times.length ? "on" : "off" });
+    if (changed) statusText.textContent = statusText.title = `${path} was changed after it was profiled. Profile again to see its times.`;
+    if (!isNew || !hottest.path || functions.length || lines.length) return;
+    revealLine = hottest;
+    location.hash = encodeURIComponent(hottest.path);
+  }
+  let revealLine = null; // { path, line } to show once that file is open
 
   function revealStop() {
     if (state.status === "stopped" && state.path === modelPath()) {
@@ -107,6 +149,13 @@ async function startDebugUI(editor) {
   editor.onDidChangeModel(() => {
     draw();
     revealStop();
+    times.clear();
+    if (!editor.getModel()) return;
+    if (profiles) showTimes();
+    if (revealLine?.path === modelPath()) {
+      editor.revealLineInCenter(revealLine.line);
+      revealLine = null;
+    }
   });
 
   async function post(name, body) {
@@ -251,7 +300,7 @@ async function startDebugUI(editor) {
   function showState(next) {
     state = next;
     showLanguage();
-    runButton.disabled = state.status !== "idle";
+    runButton.disabled = profileButton.disabled = state.status !== "idle";
     trackBox.disabled = state.status !== "idle";
     stopButton.disabled = state.status === "idle";
     for (const button of resumeButtons) button.disabled = state.status !== "stopped";
@@ -261,6 +310,12 @@ async function startDebugUI(editor) {
     if (outputPanel.textContent !== state.output) {
       outputPanel.textContent = state.output;
       outputPanel.scrollTop = outputPanel.scrollHeight;
+    }
+
+    if (profiles !== state.profiles) {
+      const isNew = profiles !== null;
+      profiles = state.profiles;
+      if (profiles) showTimes(isNew);
     }
 
     if (state.status === "running") { // keep the old variables until the next stop
@@ -336,7 +391,7 @@ async function startDebugUI(editor) {
   document.getElementById("toolbar").onsubmit = async (event) => {
     event.preventDefault();
     const program = programInput.value.trim();
-    runButton.disabled = true;
+    runButton.disabled = profileButton.disabled = true;
     try {
       const response = await fetch("/api/debug/start", {
         method: "POST",
@@ -345,7 +400,22 @@ async function startDebugUI(editor) {
       if (!response.ok) throw new Error(await response.text());
     } catch (err) {
       statusText.textContent = statusText.title = err.message;
-      runButton.disabled = state.status !== "idle";
+      runButton.disabled = profileButton.disabled = state.status !== "idle";
+    }
+  };
+
+  profileButton.onclick = async () => {
+    runButton.disabled = profileButton.disabled = true;
+    const program = programInput.value.trim();
+    try {
+      const response = await fetch("/api/profile", {
+        method: "POST",
+        body: JSON.stringify({ target: selectedTarget(), program, arguments: argumentsInput.value }),
+      });
+      if (!response.ok) throw new Error(await response.text());
+    } catch (err) {
+      statusText.textContent = statusText.title = err.message;
+      runButton.disabled = profileButton.disabled = state.status !== "idle";
     }
   };
 

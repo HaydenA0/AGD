@@ -62,7 +62,12 @@ func (d *debugger) input(line string, end bool) error {
 		return fmt.Errorf("the line is longer than %d bytes", maxInputLine)
 	}
 	d.mu.Lock()
-	s := d.session
+	s, b := d.session, d.build
+	if b != nil && b.stdin != nil {
+		stdin := b.stdin
+		d.mu.Unlock()
+		return inputToProfiled(stdin, line, end)
+	}
 	d.mu.Unlock()
 	if s == nil {
 		return errors.New("no program is running")

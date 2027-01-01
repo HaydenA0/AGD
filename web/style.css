@@ -54,7 +54,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #path.error { color: #f48771; }
 #editor { flex: 1; min-height: 0; }
 
-#toolbar { display: flex; flex: none; gap: 8px; align-items: center; padding: 8px 12px 0; }
+#toolbar { display: flex; flex: none; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px 0; }
 #toolbar input, #toolbar select { width: 300px; min-width: 80px; }
 #toolbar #arguments { flex: 0 1 180px; width: auto; }
 #toolbar [hidden] { display: none; }
@@ -302,6 +302,10 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 .lookup .name { color: #9cdcfe; }
 .lookup .type { color: #909090; }
 .lookup .name ~ .type { margin-left: 2ch; }
+/* The times of a profile, behind the code. */
+.monaco-editor .time { color: #8a8a8a; font-style: italic; }
+.monaco-editor .time.warm { color: #d0a860; }
+.monaco-editor .time.hot { color: #ff9d5c; }
 .breakpoint { cursor: pointer; }
 .breakpoint::before {
   content: "";

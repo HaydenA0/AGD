@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -35,6 +34,8 @@ type debugState struct {
 	Output       string `json:"output"`
 	WaitingInput bool   `json:"waitingInput"` // the program is reading stdin
 	Language     string `json:"language"`     // of the last program, or a guess from the folder
+
+	Profiles int `json:"profiles"` // how many there were, so a higher number means a new one
 
 	// Set while stopped. Path, Line, Function, Depth and Scopes belong to the
 	// call on screen, which is one of Calls.
@@ -83,6 +84,8 @@ type debugger struct {
 	state    debugState
 	session  *session
 	build    *building // before the session of a cargo target
+	profile  *profile  // the last one, or nil
+	profiles int       // how many there were
 	watchers map[chan struct{}]bool
 }
 
@@ -169,7 +172,9 @@ func (d *debugger) watch() (changed chan struct{}, cancel func()) {
 func (d *debugger) snapshot() debugState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.state
+	state := d.state
+	state.Profiles = d.profiles
+	return state
 }
 
 func (d *debugger) update(change func(*debugState)) {
@@ -216,13 +221,8 @@ type launchOptions struct {
 
 // startProgram is start without the check for a build.
 func (d *debugger) startProgram(program string, breakpoints map[string][]int, trackMemory bool, how launchOptions) error {
-	if program == "" {
-		return errors.New("enter the path of a compiled program first")
-	}
-	if !filepath.IsAbs(program) {
-		program = filepath.Join(d.folder, program)
-	}
-	if _, err := exec.LookPath(program); err != nil {
+	program, err := d.findProgram(program)
+	if err != nil {
 		return err
 	}
 
@@ -233,7 +233,6 @@ func (d *debugger) startProgram(program string, breakpoints map[string][]int, tr
 
 	tracker := ""
 	if trackMemory {
-		var err error
 		if tracker, err = buildTracker(); err != nil {
 			return err
 		}
