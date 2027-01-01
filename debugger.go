@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ type debugState struct {
 	Message      string `json:"message"`
 	Output       string `json:"output"`
 	WaitingInput bool   `json:"waitingInput"` // the program is reading stdin
+	Language     string `json:"language"`     // of the last program, or a guess from the folder
 
 	// Set while stopped. Path, Line, Function, Depth and Scopes belong to the
 	// call on screen, which is one of Calls.
@@ -124,7 +126,7 @@ func newDebugger(folder, command string) (*debugger, error) {
 	return &debugger{
 		folder:   folder,
 		command:  command,
-		state:    debugState{Status: "idle"},
+		state:    debugState{Status: "idle", Language: folderLanguage(folder)},
 		watchers: map[chan struct{}]bool{},
 	}, nil
 }
@@ -183,6 +185,8 @@ func (d *debugger) start(program string, breakpoints map[string][]int, trackMemo
 		return err
 	}
 
+	language := programLanguage(program)
+
 	tracker := ""
 	if trackMemory {
 		var err error
@@ -214,7 +218,9 @@ func (d *debugger) start(program string, breakpoints map[string][]int, trackMemo
 	d.session = s
 	d.mu.Unlock()
 
-	d.update(func(st *debugState) { *st = debugState{Status: "running", Message: "Running"} })
+	d.update(func(st *debugState) {
+		*st = debugState{Status: "running", Message: "Running", Language: cmp.Or(language, st.Language)}
+	})
 	go d.watchInput(s)
 	go func() {
 		message := d.run(s, program)
@@ -222,7 +228,9 @@ func (d *debugger) start(program string, breakpoints map[string][]int, trackMemo
 		d.mu.Lock()
 		d.session = nil
 		d.mu.Unlock()
-		d.update(func(st *debugState) { *st = debugState{Status: "idle", Message: message, Output: st.Output} })
+		d.update(func(st *debugState) {
+			*st = debugState{Status: "idle", Message: message, Output: st.Output, Language: st.Language}
+		})
 		close(s.done)
 	}()
 	return nil

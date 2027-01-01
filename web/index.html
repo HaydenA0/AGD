@@ -24,6 +24,11 @@
     <div id="info">
       <span id="path"></span>
       <span id="status"></span>
+      <select id="language" aria-label="Language" title="agd detects the language from the folder, and from the program when it runs">
+        <option value="auto">Auto</option>
+        <option value="c">C</option>
+        <option value="rust">Rust</option>
+      </select>
       <label id="track-label" title="Records every malloc and free, to show freed memory, wrong frees and leaks. Applies to the next Run.">
         <input id="track" type="checkbox"> Track memory
       </label>

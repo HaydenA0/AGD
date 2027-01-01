@@ -26,11 +26,14 @@ function startDebugUI(editor) {
   const graph = createGraph(document.getElementById("graph-view"));
   const memory = createMemoryMap(document.getElementById("memory-view"), (key, label) => {
     graph.startAt(key, label);
-    document.querySelector('#views [data-view="graph-view"]').click();
+    showView("graph-view");
   });
   const trackBox = document.getElementById("track");
   trackBox.checked = sessionStorage.getItem("trackMemory") === "true";
   trackBox.onchange = () => sessionStorage.setItem("trackMemory", trackBox.checked);
+  // "auto", or what the user chose instead of the detected language
+  const languageSelect = document.getElementById("language");
+  languageSelect.value = sessionStorage.getItem("language") ?? "auto";
   let state = { status: "idle" };
   let stop = 0; // the stop whose variables are on screen, 0 if none
   let depth = 0; // the call whose variables are on screen
@@ -144,8 +147,25 @@ function startDebugUI(editor) {
   };
   document.getElementById("input-end").onclick = () => post("input", { end: true });
 
+  function language() {
+    return languageSelect.value === "auto" ? state.language : languageSelect.value;
+  }
+
+  // Shows only the parts of the page that are made for the language.
+  function showLanguage() {
+    const name = { c: "C", rust: "Rust" }[state.language];
+    languageSelect.options[0].textContent = name ? `Auto: ${name}` : "Auto";
+    document.body.dataset.language = language() ?? "";
+    if (language() === "rust") showView(null);
+  }
+  languageSelect.onchange = () => {
+    sessionStorage.setItem("language", languageSelect.value);
+    showLanguage();
+  };
+
   function showState(next) {
     state = next;
+    showLanguage();
     runButton.disabled = state.status !== "idle";
     trackBox.disabled = state.status !== "idle";
     stopButton.disabled = state.status === "idle";
@@ -211,18 +231,21 @@ function startDebugUI(editor) {
     document.querySelector("main").style.setProperty("--view-height", `${height}px`);
   });
   const viewButtons = [...document.querySelectorAll("#views button")];
+  let shownView = null; // the id of the open view
+  function showView(id) {
+    if (id === shownView) return;
+    shownView = id;
+    for (const button of viewButtons) {
+      const pressed = button.dataset.view === id;
+      button.setAttribute("aria-pressed", pressed);
+      document.getElementById(button.dataset.view).hidden = !pressed;
+    }
+    viewDivider.hidden = id === null;
+    graph.setVisible(id === "graph-view");
+    memory.setVisible(id === "memory-view");
+  }
   for (const button of viewButtons) {
-    button.onclick = () => {
-      const show = button.getAttribute("aria-pressed") === "false";
-      for (const other of viewButtons) {
-        const pressed = show && other === button;
-        other.setAttribute("aria-pressed", pressed);
-        document.getElementById(other.dataset.view).hidden = !pressed;
-      }
-      viewDivider.hidden = !show;
-      graph.setVisible(show && button.dataset.view === "graph-view");
-      memory.setVisible(show && button.dataset.view === "memory-view");
-    };
+    button.onclick = () => showView(button.dataset.view === shownView ? null : button.dataset.view);
   }
 
   document.getElementById("toolbar").onsubmit = async (event) => {
@@ -233,7 +256,7 @@ function startDebugUI(editor) {
     try {
       const response = await fetch("/api/debug/start", {
         method: "POST",
-        body: JSON.stringify({ program, breakpoints, trackMemory: trackBox.checked }),
+        body: JSON.stringify({ program, breakpoints, trackMemory: trackBox.checked && language() !== "rust" }),
       });
       if (!response.ok) throw new Error(await response.text());
     } catch (err) {

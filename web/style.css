@@ -41,7 +41,10 @@ body {
 
 main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #info { display: flex; flex: none; gap: 16px; align-items: center; height: 34px; padding: 0 12px; }
-#track-label { display: flex; flex: none; gap: 4px; align-items: center; margin-left: auto; cursor: pointer; }
+#language { flex: none; margin-left: auto; padding: 3px 4px; border: 1px solid #3c3c3c; background: #1e1e1e; color: inherit; font: inherit; }
+/* These are built for C. */
+[data-language="rust"] :is(#track-label, #views) { display: none; }
+#track-label { display: flex; flex: none; gap: 4px; align-items: center; cursor: pointer; }
 #track-label:has(:disabled) { opacity: 0.5; cursor: default; }
 #track { margin: 0; accent-color: #007acc; }
 #views { display: flex; flex: none; gap: 6px; }
