@@ -270,11 +270,19 @@ func (d *debugger) connect(s *session, o *door, client *net.TCPConn) {
 	waited := false
 	timer := time.AfterFunc(clientsFirst, func() {
 		d.mu.Lock()
-		defer d.mu.Unlock()
+		silent := l.current == nil && !l.over
 		waited = true
 		l.changed.Broadcast()
+		d.mu.Unlock()
+		if silent { // show that it is there
+			d.changeRequests(func() {
+				if l.current == nil && !l.over {
+					d.turn(l)
+				}
+			})
+		}
 	})
-	defer timer.Stop()
+	defer timer.Stop() // when the connection ends
 	d.mu.Lock()
 	for !l.over && len(l.out) == 0 && (len(l.held) > 0 || d.hold && !waited && !l.ended) {
 		l.changed.Wait()
@@ -331,10 +339,10 @@ func (d *debugger) fromClient(l *clientLink) {
 				}
 			}
 			if err != nil {
-				l.ended = true
-				if l.current != nil {
-					l.current.Ended = true
+				if l.current == nil { // it connected and sent nothing
+					d.turn(l)
 				}
+				l.ended, l.current.Ended = true, true
 			}
 			l.changed.Broadcast()
 		})
@@ -453,6 +461,9 @@ func (d *debugger) finish(l *clientLink, state, message string) {
 			return
 		}
 		first, server = true, l.server
+		if l.current == nil {
+			d.turn(l)
+		}
 		if l.current != nil {
 			if len(l.held) > 0 { // keep it, to send it again
 				l.current.Sent = append(l.current.Sent, l.held...)

@@ -405,6 +405,11 @@ aside h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
 }
 .breakpoint.skip-target::before { background: #ffcc00; }
 .stopped-line { background: #4b4b18; }
+.failed-line { background: #4b1f1f; }
+#failed { display: flex; flex: none; flex-wrap: wrap; gap: 2px 4px; align-items: center; padding: 5px 12px; background: #4b1f1f; color: #ffb3a7; }
+#failed strong { margin-right: 8px; }
+#failed button { padding: 2px 8px; border: 0; border-radius: 4px; background: none; color: #ffffff; font: 13px monospace; cursor: pointer; }
+#failed button:hover { background: #6b2d2d; }
 
 .changed-lines { background: #2f5d3a; animation: changed-lines 1.5s ease-in forwards; }
 @keyframes changed-lines { to { background: transparent; } }

@@ -48,6 +48,7 @@ type debugState struct {
 	TryingVersions bool `json:"tryingVersions"` // that is what runs
 
 	Listening []listeningAt `json:"listening"` // the addresses of a server in the TCP mode
+	Failed    *errorPath    `json:"failed"`    // the error that ends or has ended the program
 	Hold      bool          `json:"hold"`      // requests to it wait for the user
 	Commanded int           `json:"commanded"` // goes up when the client command changes
 	Requested int           `json:"requested"` // goes up when the requests to it change
@@ -153,6 +154,7 @@ type session struct {
 	tracker  string // the library that tracks memory, or empty
 	reported bool   // the leaks were printed; only used by run
 	mode     string
+	errors   string  // the file that errors.py writes, or empty
 	doors    []*door // guarded by debugger.mu
 	printed  string  // the last output, for the message of a panic; guarded by debugger.mu
 
@@ -320,7 +322,7 @@ func (d *debugger) startProgram(program string, breakpoints map[string][]int, tr
 		d.session = nil
 		d.mu.Unlock()
 		d.update(func(st *debugState) {
-			*st = debugState{Status: "idle", Mode: s.mode, Message: message, Output: st.Output, Language: st.Language}
+			*st = debugState{Status: "idle", Mode: s.mode, Message: message, Output: st.Output, Language: st.Language, Failed: st.Failed}
 		})
 		close(s.done)
 	}()
@@ -416,6 +418,14 @@ func (d *debugger) run(s *session, program string) string {
 				var body struct{ ExitCode int }
 				json.Unmarshal(msg.Body, &body)
 				message = fmt.Sprintf("Program exited with code %d", body.ExitCode)
+				if s.errors != "" && body.ExitCode == 1 {
+					failed := s.lastError()
+					d.update(func(st *debugState) {
+						if failed != nil {
+							st.Failed = failed
+						}
+					})
+				}
 			case "terminated":
 				if s.tracker != "" && !s.reported {
 					d.print("agd: no report about freed memory, because the program didn't end normally or is statically linked\n")
@@ -461,6 +471,11 @@ func (d *debugger) launch(s *session, program string) error {
 		"sourceLanguages": []string{"rust"},
 		// Show a pointer's address, not the first value it points to.
 		"_adapterSettings": map[string]any{"dereferencePointers": false},
+	}
+	if s.rust && s.mode == modeTCP {
+		if command, err := d.watchErrors(s); err == nil {
+			arguments["preRunCommands"] = []string{command}
+		}
 	}
 	if s.rust {
 		commands, cleanUp, err := patchCommands(program)
@@ -685,6 +700,12 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 	if s.mode == modeTCP && event.Reason != "step" && strings.Contains(top.Name, panicFunction) {
 		message, isError = d.takePanic(s), true
 	}
+	var failed *errorPath
+	if s.errors != "" && event.Reason == "breakpoint" && strings.Contains(top.Name, "from_residual") {
+		if failed = s.endingError(); failed != nil {
+			message, isError = "Stopped: this error ends the program", true
+		}
+	}
 	var clients map[uint16]bool
 	if isError && s.mode == modeTCP {
 		d.mu.Lock()
@@ -771,9 +792,16 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 		st.Stop++
 		st.Status, st.Message, st.WaitingInput = "stopped", message, false
 		st.Calls = calls
+		if failed != nil {
+			st.Failed = failed
+		}
 		st.show(s, shown, scopes)
 		if isError && s.mode == modeTCP {
-			d.broke(strings.TrimPrefix(message, "Stopped: "), shown, clients)
+			reason := strings.TrimPrefix(message, "Stopped: ")
+			if failed != nil {
+				reason = failed.Text
+			}
+			d.broke(reason, shown, clients)
 		}
 	})
 	return nil

@@ -122,6 +122,31 @@ async function startDebugUI(editor) {
 
   // What the server says about the last run, if that was in this mode.
   const isOwn = () => !state.mode || state.mode === mode;
+  const failedBar = document.getElementById("failed");
+  const showsFailed = () => Boolean(state.failed) && mode === "tcp" && isOwn();
+  let failedKey = "";
+
+  // Shows the error that ended the program, and the way it took to main.
+  function showFailed() {
+    failedBar.hidden = !showsFailed();
+    const key = JSON.stringify(state.failed ?? null);
+    if (key === failedKey) return;
+    failedKey = key;
+    if (!state.failed) return;
+    const { text, places } = state.failed;
+    const title = document.createElement("strong");
+    title.textContent = text;
+    failedBar.replaceChildren(title, ...places.flatMap((at, i) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = `${at.path}:${at.line}`;
+      button.title = i ? "From here the error was passed on" : "The error began here";
+      button.onclick = () => jump(at);
+      return i ? ["→", button] : [button];
+    }));
+    if (state.status === "idle" && showsFailed()) jump(places[0]);
+  }
+
   const describeListening = ({ address, beside }) => !beside ? address : beside === address ? `${address}, but agd can't see the requests` : `${beside}. Connect to ${address} instead to see the requests here`;
   const message = () => !isOwn() ? "" : state.message === "Running" && state.listening?.length ? `Listening on ${state.listening.map(describeListening).join(", ")}` : state.message ?? "";
 
@@ -145,6 +170,14 @@ async function startDebugUI(editor) {
       marks.push({
         range: new monaco.Range(state.line, 1, state.line, 1),
         options: { isWholeLine: true, className: "stopped-line" },
+      });
+    }
+    // The program has ended, or the user looks at another part of the error's way.
+    for (const at of showsFailed() ? state.failed.places : []) {
+      if (at.path !== path || state.status === "stopped" && state.path === path && state.line === at.line) continue;
+      marks.push({
+        range: new monaco.Range(at.line, 1, at.line, 1),
+        options: { isWholeLine: true, className: "failed-line" },
       });
     }
     decorations.set(path ? marks : []);
@@ -682,6 +715,7 @@ async function startDebugUI(editor) {
   let shownView = null; // the id of the open view
   let debugging = false; // stopped, or on the way to the next stop
   function showPanels() {
+    failedBar.hidden = !showsFailed();
     const idle = state.status === "idle", profiled = showsProfile();
     document.body.dataset.mode = mode;
     for (const button of modeButtons) {
@@ -730,6 +764,7 @@ async function startDebugUI(editor) {
     threads.setVisible(showsProfile());
     versions.setState(state);
     requests.setState(state);
+    showFailed();
     if (tried !== state.tried) {
       tried = state.tried;
       versions.update();

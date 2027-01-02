@@ -182,6 +182,15 @@ func TestClients(t *testing.T) {
 		t.Errorf("the server has the connections %v", clients)
 	}
 	dbg.closeRequest(last().ID)
+	// A client that says nothing is there too.
+	dbg.setHold(false)
+	client, gets = dial()
+	is(`open "" "" "" false`)
+	io.WriteString(client, "late\n")
+	gets("echo late\n")
+	is(`open "late\n" "" "echo late\n" false`)
+	client.Close()
+	dbg.setHold(true)
 	// HTTP that arrives in parts.
 	client, gets = dial()
 	io.WriteString(client, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\nx: ")

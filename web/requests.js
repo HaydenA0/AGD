@@ -125,6 +125,9 @@ function createRequests(jump, { isVisible, suggestions, load, save }) {
   }
   const asHex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join(" ");
 
+  // The first line, with a dot for each byte that is not text.
+  const preview = (bytes) => new TextDecoder("latin1").decode(bytes).split(/\r?\n/)[0].replace(/[^\x20-\x7e]/g, "·").trim() || (bytes.length ? many(bytes.length, "byte") : "");
+
   function edited() {
     try {
       return bytesOf(text.value, format.value);
@@ -166,7 +169,7 @@ function createRequests(jump, { isVisible, suggestions, load, save }) {
       const from = document.createElement("span");
       from.className = "from";
       from.textContent = `${one.from || "#" + one.id} `;
-      button.append(from, readable(fromBase64(one.sent)).split("\n")[0].trim() || "(nothing sent)");
+      button.append(from, preview(fromBase64(one.sent)) || "(nothing sent)");
       button.title = `#${one.id}${one.from ? ` from ${one.from}` : ""}, ${new Date(one.began).toLocaleTimeString()}${one.held ? ", held" : ""}${one.broke ? `\n${one.broke.message}` : ""}`;
       button.classList.toggle("held", one.held && one.state === "open");
       button.classList.toggle("broke", Boolean(one.broke) || one.state === "reset");
@@ -207,7 +210,7 @@ function createRequests(jump, { isVisible, suggestions, load, save }) {
     sendButton.textContent = isChanged() ? "Send edited" : held ? "Let it go" : "Send again";
     sendButton.title = held ? "The server gets the request now" : open.length ? "Sends this from agd, without the client" : "Start the server first";
     // Of a request that went partly, only the rest can be changed.
-    sendButton.disabled = !bytes || !held && (!open.length || !bytes.length);
+    sendButton.disabled = !bytes || !held && !open.length;
     text.readOnly = held && fromBase64(r.sent).length > 0;
     dropButton.hidden = !held;
     stateText.textContent = stateText.title = describe(r);
