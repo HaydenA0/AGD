@@ -28,12 +28,12 @@ var (
 )
 
 // The modes of the page, each with its own buttons and panels.
-const modeDebug, modeProfile = "debug", "profile"
+const modeDebug, modeProfile, modeTCP = "debug", "profile", "tcp"
 
 // debugState is everything the frontend shows about the debug session.
 type debugState struct {
 	Status       string `json:"status"` // idle, running or stopped
-	Mode         string `json:"mode"`   // what runs, or ran last: debug, profile, or empty
+	Mode         string `json:"mode"`   // what runs, or ran last: debug, profile, tcp, or empty
 	Message      string `json:"message"`
 	Output       string `json:"output"`
 	WaitingInput bool   `json:"waitingInput"` // the program is reading stdin
@@ -45,6 +45,9 @@ type debugState struct {
 
 	Tried          int  `json:"tried"`          // goes up when the versions or their results change
 	TryingVersions bool `json:"tryingVersions"` // that is what runs
+
+	Listening []string `json:"listening"` // the addresses of a server in the TCP mode
+	Requested int      `json:"requested"` // goes up when the requests to it change
 
 	// Set while stopped. Path, Line, Function, Depth and Scopes belong to the
 	// call on screen, which is one of Calls.
@@ -91,22 +94,25 @@ type debugger struct {
 
 	navigator *navigator
 
-	mu       sync.Mutex
-	state    debugState
-	session  *session
-	build    *building // before the session of a cargo target
-	profile  *profile  // the last one, or nil
-	counted  int
-	again    *profiledRun // the last profile, if it was too short
-	profiles int          // how many there were
-	versions *versions    // what was tried last, see lastVersions
-	tried    int          // goes up when versions changes
-	writing  sync.Mutex   // held while the user's files are changed
-	storeMu  sync.Mutex   // never taken while mu is held
-	store    codeStore
-	typed    string // what the user typed while the last program was profiled
-	typedFor string // which program that was, see typedKey
-	watchers map[chan struct{}]bool
+	mu          sync.Mutex
+	state       debugState
+	session     *session
+	build       *building // before the session of a cargo target
+	profile     *profile  // the last one, or nil
+	counted     int
+	again       *profiledRun // the last profile, if it was too short
+	profiles    int          // how many there were
+	versions    *versions    // what was tried last, see lastVersions
+	tried       int          // goes up when versions changes
+	writing     sync.Mutex   // held while the user's files are changed
+	storeMu     sync.Mutex   // never taken while mu is held
+	store       codeStore
+	typed       string     // what the user typed while the last program was profiled
+	typedFor    string     // which program that was, see typedKey
+	requests    []*request // that were sent to a server, the latest last
+	requested   int        // goes up when they change
+	lastRequest int        // the id
+	watchers    map[chan struct{}]bool
 }
 
 type session struct {
@@ -139,6 +145,8 @@ type session struct {
 
 	tracker  string // the library that tracks memory, or empty
 	reported bool   // the leaks were printed; only used by run
+	mode     string
+	printed  string // the last output, for the message of a panic; guarded by debugger.mu
 
 	// Guarded by debugger.mu.
 	frame    int    // the stack frame on screen
@@ -194,7 +202,7 @@ func (d *debugger) snapshot() debugState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	state := d.state
-	state.Profiles, state.Counted, state.Tried = d.profiles, d.counted, d.tried
+	state.Profiles, state.Counted, state.Tried, state.Requested = d.profiles, d.counted, d.tried, d.requested
 	return state
 }
 
@@ -238,6 +246,7 @@ type launchOptions struct {
 	arguments   []string
 	folder      string            // to run in
 	environment map[string]string // added to agd's own
+	mode        string            // modeDebug if it is empty
 }
 
 // startProgram is start without the check for a build.
@@ -262,6 +271,7 @@ func (d *debugger) startProgram(program string, breakpoints map[string][]int, tr
 	s := &session{
 		program:     program,
 		how:         how,
+		mode:        cmp.Or(how.mode, modeDebug),
 		rust:        language == languageRust,
 		tracker:     tracker,
 		breakpoints: breakpoints,
@@ -286,18 +296,22 @@ func (d *debugger) startProgram(program string, breakpoints map[string][]int, tr
 	d.mu.Unlock()
 
 	d.update(func(st *debugState) {
-		*st = debugState{Status: "running", Mode: modeDebug, Message: "Running", Language: cmp.Or(language, st.Language)}
+		*st = debugState{Status: "running", Mode: s.mode, Message: "Running", Language: cmp.Or(language, st.Language)}
 	})
 	go d.watchInput(s)
+	if s.mode == modeTCP {
+		go d.watchListening(s)
+	}
 	go func() {
 		message := d.run(s, program)
 		adapter.kill()
 		s.closeRustTypes()
+		d.leaveRequests("ended")
 		d.mu.Lock()
 		d.session = nil
 		d.mu.Unlock()
 		d.update(func(st *debugState) {
-			*st = debugState{Status: "idle", Mode: modeDebug, Message: message, Output: st.Output, Language: st.Language}
+			*st = debugState{Status: "idle", Mode: s.mode, Message: message, Output: st.Output, Language: st.Language}
 		})
 		close(s.done)
 	}()
@@ -319,6 +333,7 @@ func (d *debugger) stop() {
 	if s == nil {
 		return
 	}
+	d.leaveRequests("ended") // before the program closes them
 	s.stopOnce.Do(func() { close(s.stop) })
 	<-s.done
 }
@@ -333,7 +348,14 @@ func (d *debugger) handleEvent(s *session, msg dapMessage) {
 		// The other categories are the adapter's own messages.
 		if json.Unmarshal(msg.Body, &body) == nil && (body.Category == "stdout" || body.Category == "stderr") {
 			// The program writes to a terminal, which turns \n into \r\n.
-			d.print(strings.ReplaceAll(body.Output, "\r\n", "\n"))
+			text := strings.ReplaceAll(body.Output, "\r\n", "\n")
+			if s.mode == modeTCP {
+				d.mu.Lock()
+				s.printed += text
+				s.printed = s.printed[max(0, len(s.printed)-16<<10):]
+				d.mu.Unlock()
+			}
+			d.print(text)
 		}
 		// The adapter has no other way of telling the process id.
 		if match := launchedProcess.FindStringSubmatch(body.Output); match != nil && body.Category == "console" {
@@ -467,6 +489,12 @@ func (d *debugger) launch(s *session, program string) error {
 		err := a.request("setFunctionBreakpoints", map[string]any{
 			"breakpoints": []map[string]string{{"name": badFree}, {"name": programEnds}},
 		}, nil)
+		if err != nil {
+			return err
+		}
+	}
+	if s.mode == modeTCP && s.rust {
+		err := a.request("setFunctionBreakpoints", map[string]any{"breakpoints": []map[string]string{{"name": panicFunction}}}, nil)
 		if err != nil {
 			return err
 		}
@@ -637,6 +665,18 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 		}
 	}
 
+	isError := event.Reason == "exception" || event.Reason == "signal"
+	if s.mode == modeTCP && event.Reason != "step" && strings.Contains(top.Name, panicFunction) {
+		message, isError = d.takePanic(s), true
+	}
+	var clients map[uint16]bool
+	if isError && s.mode == modeTCP {
+		d.mu.Lock()
+		pid := s.pid
+		d.mu.Unlock()
+		_, clients = socketsOf(pid)
+	}
+
 	d.mu.Lock()
 	action, request, skipTo := s.action, s.request, s.skipTo
 	// When a step ends on a breakpoint, LLDB reports that breakpoint on the
@@ -716,6 +756,9 @@ func (d *debugger) showStop(s *session, body json.RawMessage) error {
 		st.Status, st.Message, st.WaitingInput = "stopped", message, false
 		st.Calls = calls
 		st.show(s, shown, scopes)
+		if isError && s.mode == modeTCP {
+			d.broke(strings.TrimPrefix(message, "Stopped: "), shown, clients)
+		}
 	})
 	return nil
 }

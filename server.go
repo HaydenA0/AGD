@@ -204,6 +204,7 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 			TrackMemory bool             `json:"trackMemory"`
 			Arguments   string           `json:"arguments"`
 			Target      *target          `json:"target"` // to build and run instead of Program
+			Mode        string           `json:"mode"`   // debug or tcp
 		}
 		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
 		var arguments []string
@@ -212,7 +213,11 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		}
 		if err == nil {
 			if body.Target != nil {
-				err = dbg.buildAndStart(*body.Target, body.Breakpoints, arguments...)
+				mode := modeDebug
+				if body.Mode == modeTCP {
+					mode = modeTCP
+				}
+				err = dbg.buildAndStartIn(mode, *body.Target, body.Breakpoints, arguments...)
 			} else {
 				err = dbg.start(body.Program, body.Breakpoints, body.TrackMemory, arguments...)
 			}
@@ -365,6 +370,30 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(graph)
+	})
+	mux.HandleFunc("GET /api/requests", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, dbg.sentRequests(), nil)
+	})
+	mux.HandleFunc("POST /api/requests", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Address string `json:"address"`
+			Data    []byte `json:"data"` // in base64
+		}
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*mostRequest)).Decode(&body)
+		if err == nil {
+			err = dbg.send(body.Address, body.Data)
+		}
+		if err != nil {
+			fail(w, err)
+		}
+	})
+	mux.HandleFunc("POST /api/requests/end", func(w http.ResponseWriter, r *http.Request) {
+		if err := dbg.endInput(); err != nil {
+			fail(w, err)
+		}
+	})
+	mux.HandleFunc("POST /api/requests/close", func(w http.ResponseWriter, r *http.Request) {
+		dbg.leaveRequests("left")
 	})
 	mux.HandleFunc("GET /api/network", func(w http.ResponseWriter, r *http.Request) {
 		var t target

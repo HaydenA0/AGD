@@ -23,6 +23,7 @@
       <button id="add-arguments" type="button" title="Arguments for the program">+ arguments</button>
       <input id="arguments" aria-label="Arguments for the program" placeholder="Arguments" title="Arguments for the program. Use quotes around ones with spaces." spellcheck="false" autocomplete="off" hidden>
       <button id="run" class="main" title="Runs the program until it ends or comes to a breakpoint. To set one, click next to a line number.">Run</button>
+      <button id="serve" class="main" type="button" hidden title="Builds the program and runs it in the debugger. It stops where it panics or crashes, and at breakpoints.">Start server</button>
       <button id="profile" class="main" type="button" hidden title="Shows the time of each function and hot line. The program runs again to measure branch and cache misses, and again to count its allocations, a program with threads once more to see what they do and where they wait, and a Rust program once more to count its calls.">Run profile</button>
       <button id="keep-version" type="button" hidden title="Remembers the code as it is now. Then you can edit the files in your own editor, and compare the speed with this version.">Keep as version</button>
       <span id="steps" role="group" aria-label="Go on" hidden>
@@ -111,6 +112,33 @@
         <button id="versions-try" class="main" type="button" title="Compiles all versions in a copy of the project. If there are no errors, they run in turns. Your files are not changed.">Compile and run</button>
       </div>
     </section>
+    <section id="requests" class="for-tcp" aria-label="Requests" hidden>
+      <div id="request-side">
+        <div class="bar">
+          <strong>Request</strong>
+          <select id="request-format" aria-label="Format">
+            <option value="text" title="Sent as it is">Text</option>
+            <option value="http" title="Lines end with \r\n, and an empty line follows the headers">HTTP</option>
+            <option value="hex" title="Bytes such as 01 ff 0a">Hex</option>
+          </select>
+          <span id="request-size"></span>
+          <select id="request-address" aria-label="Address" hidden></select>
+          <button id="send" class="main" type="button">Send</button>
+        </div>
+        <textarea id="request" aria-label="Request" spellcheck="false"></textarea>
+      </div>
+      <div id="answer-side">
+        <div class="bar">
+          <strong id="answer-title">Answer</strong>
+          <button id="end-request" type="button" hidden title="Tells the server that nothing more comes, but still waits for the answer. Servers that read until the end need this.">End input</button>
+          <button id="close-request" type="button" hidden title="Closes the connection, like a client that gives up">Close</button>
+        </div>
+        <div id="answer-state" role="status"></div>
+        <button id="answer-broke" type="button" hidden></button>
+        <pre id="answer"></pre>
+        <div id="sent-requests" hidden></div>
+      </div>
+    </section>
     <div id="history" hidden>
       <div class="history-bar">
         <label>Benchmark <select id="history-benchmark"></select></label>
@@ -125,8 +153,8 @@
   </main>
   <div id="divider" hidden></div>
   <aside hidden>
-    <h2 class="for-tcp">TCP</h2>
-    <div id="tcp" class="for-tcp"></div>
+    <h2 class="for-tcp when-idle">TCP</h2>
+    <div id="tcp" class="for-tcp when-idle"></div>
     <h2 class="hot">Hottest functions</h2>
     <div id="hot" class="hot"></div>
     <h2 id="waiting-title" class="hot" hidden title="The time that threads spent waiting, all added up. First the waits for locks.">Waiting</h2>
@@ -153,6 +181,7 @@
   <script src="history.js"></script>
   <script src="threads.js"></script>
   <script src="versions.js"></script>
+  <script src="requests.js"></script>
   <script src="variables.js"></script>
   <script src="lookup.js"></script>
   <script src="graph.js"></script>

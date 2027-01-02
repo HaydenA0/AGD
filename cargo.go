@@ -266,7 +266,11 @@ func buildFailure(err error) string {
 // buildAndStart builds the target and then starts it like start. It returns
 // once the build runs; how that goes is part of the state.
 func (d *debugger) buildAndStart(t target, breakpoints map[string][]int, arguments ...string) error {
-	ctx, b, err := d.beginBuild(modeDebug, "Building "+t.Label, languageRust)
+	return d.buildAndStartIn(modeDebug, t, breakpoints, arguments...)
+}
+
+func (d *debugger) buildAndStartIn(mode string, t target, breakpoints map[string][]int, arguments ...string) error {
+	ctx, b, err := d.beginBuild(mode, "Building "+t.Label, languageRust)
 	if err != nil {
 		return err
 	}
@@ -281,7 +285,9 @@ func (d *debugger) buildAndStart(t target, breakpoints map[string][]int, argumen
 		if err != nil {
 			message = buildFailure(err)
 		} else if ctx.Err() == nil {
-			if err = d.startProgram(program, breakpoints, false, t.launch(d.folder, home, arguments)); err != nil {
+			how := t.launch(d.folder, home, arguments)
+			how.mode = mode
+			if err = d.startProgram(program, breakpoints, false, how); err != nil {
 				message = err.Error()
 			}
 		}
@@ -291,7 +297,7 @@ func (d *debugger) buildAndStart(t target, breakpoints map[string][]int, argumen
 		d.endBuild(b)
 		if err != nil {
 			d.update(func(st *debugState) {
-				*st = debugState{Status: "idle", Mode: modeDebug, Message: message, Output: st.Output, Language: st.Language}
+				*st = debugState{Status: "idle", Mode: mode, Message: message, Output: st.Output, Language: st.Language}
 			})
 		}
 	}()

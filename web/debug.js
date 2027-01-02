@@ -78,6 +78,7 @@ async function startDebugUI(editor) {
   const decorations = editor.createDecorationsCollection();
   const times = editor.createDecorationsCollection(); // of the profile
   const profileButton = document.getElementById("profile");
+  const serveButton = document.getElementById("serve");
   const repeatButton = document.getElementById("repeat");
   const jump = setUpDefinitions(editor, (text) => { statusText.textContent = statusText.title = text ?? message(); }, () => history.close());
   const hotspots = createHotspots(jump, () => threads.selection());
@@ -102,13 +103,20 @@ async function startDebugUI(editor) {
       return Math.min(100, Math.max(lines, ...inside.map((t) => t.percent)));
     },
   });
+  choices.requests ??= {}; // by program
+  const requests = createRequests(jump, {
+    isVisible: () => mode === "tcp",
+    isServer: () => Boolean(network?.listens),
+    load: () => choices.requests[modeKey],
+    save: (request) => { choices.requests[modeKey] = request; save(); },
+  });
   let tried = -1; // state.tried of what is on screen
   let profiles = null; // state.profiles of the one on screen
   let counted = 0;
 
   // What the server says about the last run, if that was in this mode.
   const isOwn = () => !state.mode || state.mode === mode;
-  const message = () => isOwn() ? state.message ?? "" : "";
+  const message = () => !isOwn() ? "" : state.message === "Running" && state.listening?.length ? `Listening on ${state.listening.join(", ")}` : state.message ?? "";
 
   function modelPath() {
     const uri = editor.getModel()?.uri;
@@ -125,7 +133,7 @@ async function startDebugUI(editor) {
     const marks = (breakpoints[path] ?? []).filter((line) => line !== skipLine)
       .map((line) => dot(line, "breakpoint"));
     if (skipLine) marks.push(dot(skipLine, "breakpoint skip-target"));
-    if (mode !== "debug") marks.length = 0;
+    if (mode === "profile") marks.length = 0;
     if (path && state.status === "stopped" && state.path === path) {
       marks.push({
         range: new monaco.Range(state.line, 1, state.line, 1),
@@ -384,7 +392,7 @@ async function startDebugUI(editor) {
   editor.onMouseDown((event) => {
     const { GUTTER_GLYPH_MARGIN, GUTTER_LINE_NUMBERS } = monaco.editor.MouseTargetType;
     const path = modelPath();
-    if (!path || mode !== "debug" || ![GUTTER_GLYPH_MARGIN, GUTTER_LINE_NUMBERS].includes(event.target.type)) return;
+    if (!path || mode === "profile" || ![GUTTER_GLYPH_MARGIN, GUTTER_LINE_NUMBERS].includes(event.target.type)) return;
     const line = event.target.position.lineNumber;
     if (state.status === "stopped") {
       const same = skipTarget?.path === path && skipTarget.line === line;
@@ -428,7 +436,10 @@ async function startDebugUI(editor) {
     const calls = stop ? state.calls : [];
     // The calls around the folder's outermost one only start the program.
     const last = calls.findLastIndex((c) => c.path);
-    callsPanel.replaceChildren(...calls.slice(0, last + 1 || calls.length).map((c) => {
+    // A panic goes through many library functions. Only the one that was called
+    // from the folder's code says something.
+    const first = calls[0]?.function.includes("rust_panic") ? Math.max(0, calls.findIndex((c) => c.path) - 1) : 0;
+    callsPanel.replaceChildren(...calls.slice(first, last + 1 || calls.length).map((c) => {
       const button = document.createElement("button");
       const place = document.createElement("span");
       place.className = "place";
@@ -634,6 +645,8 @@ async function startDebugUI(editor) {
     button.title = describeTcp();
     button.classList.toggle("suggested", isSuggested);
     tcpBox.checked = showsTcp();
+    serveButton.textContent = !network || network.listens ? "Start server" : "Run";
+    if (network) requests.show(modeKey, network.places.some((p) => p.listens && /axum|HttpServer|warp|rocket|tiny_http|hyper/.test(p.text)));
     document.getElementById("tcp-label").hidden = !selectedTarget();
     if (mode !== "tcp") return;
     const line = (tag, className, text) => {
@@ -673,6 +686,7 @@ async function startDebugUI(editor) {
     document.body.dataset.status = state.status;
     runButton.hidden = !idle || mode !== "debug";
     profileButton.hidden = !idle || mode !== "profile";
+    serveButton.hidden = !idle || mode !== "tcp";
     stopButton.hidden = idle;
     steps.hidden = !debugging;
     benchmarkLabel.hidden = !profiled || !idle || !hasRuns;
@@ -682,7 +696,7 @@ async function startDebugUI(editor) {
     aside.classList.toggle("profiled", profiled);
     aside.classList.toggle("debugging", debugging);
     outputTitle.hidden = outputPanel.hidden = !hasOutput;
-    aside.hidden = divider.hidden = !debugging && !profiled && !hasOutput && mode !== "tcp";
+    aside.hidden = divider.hidden = !debugging && !profiled && !hasOutput && !(mode === "tcp" && idle);
   }
 
   function showState(next) {
@@ -691,7 +705,7 @@ async function startDebugUI(editor) {
     if (ended) detectTcp(); // there is a newer build
     if (state.status !== "idle" && state.mode) setMode(state.mode); // as another tab can have started it
     showLanguage();
-    runButton.disabled = profileButton.disabled = state.status !== "idle";
+    runButton.disabled = serveButton.disabled = profileButton.disabled = state.status !== "idle";
     repeatButton.disabled = false;
     trackBox.disabled = state.status !== "idle";
     for (const button of resumeButtons) button.disabled = state.status !== "stopped";
@@ -708,6 +722,7 @@ async function startDebugUI(editor) {
     showPanels();
     threads.setVisible(showsProfile());
     versions.setState(state);
+    requests.setState(state);
     if (tried !== state.tried) {
       tried = state.tried;
       versions.update();
@@ -801,21 +816,24 @@ async function startDebugUI(editor) {
     button.onclick = () => showView(button.dataset.view === shownView ? null : button.dataset.view);
   }
 
+  // In the TCP mode too
+  serveButton.onclick = (event) => document.getElementById("toolbar").onsubmit(event);
   document.getElementById("toolbar").onsubmit = async (event) => {
     event.preventDefault();
+    if (mode === "profile") return;
     const program = programInput.value.trim();
-    runButton.disabled = profileButton.disabled = true;
+    runButton.disabled = serveButton.disabled = profileButton.disabled = true;
     try {
       breakpoints = await movedBreakpoints();
       draw();
       const response = await fetch("/api/debug/start", {
         method: "POST",
-        body: JSON.stringify({ target: selectedTarget(), program, arguments: argumentsInput.value, breakpoints, trackMemory: trackBox.checked && language() !== "rust" }),
+        body: JSON.stringify({ mode, target: selectedTarget(), program, arguments: argumentsInput.value, breakpoints, trackMemory: trackBox.checked && language() !== "rust" }),
       });
       if (!response.ok) throw new Error(await response.text());
     } catch (err) {
       statusText.textContent = statusText.title = err.message;
-      runButton.disabled = profileButton.disabled = state.status !== "idle";
+      runButton.disabled = serveButton.disabled = profileButton.disabled = state.status !== "idle";
     }
   };
 
@@ -841,7 +859,7 @@ async function startDebugUI(editor) {
       if (!response.ok) throw new Error(await response.text());
     } catch (err) {
       statusText.textContent = statusText.title = err.message;
-      runButton.disabled = profileButton.disabled = state.status !== "idle";
+      runButton.disabled = serveButton.disabled = profileButton.disabled = state.status !== "idle";
     }
   };
 
