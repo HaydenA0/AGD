@@ -81,7 +81,17 @@ button:focus-visible { outline: 1px solid #007acc; outline-offset: -1px; }
 #toolbar #mode button { padding: 3px 12px; color: #9d9d9d; }
 #toolbar #mode button[aria-pressed="true"] { background: #4a4a50; color: #ffffff; }
 #toolbar #mode button[aria-pressed="true"]:disabled { opacity: 1; }
-body[data-mode="debug"] .for-profile, body[data-mode="profile"] :is(.for-debug, .view, #view-divider) { display: none !important; }
+body:not([data-mode="profile"]) .for-profile, body:not([data-mode="debug"]) :is(.for-debug, .view, #view-divider), body:not([data-mode="tcp"]) .for-tcp { display: none !important; }
+/* A dot, until the user has looked at it. */
+#mode .suggested::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: #3794ff; vertical-align: middle; }
+#tcp { flex: 1; overflow: auto; }
+#tcp p { margin: 0; padding: 2px 12px 8px; }
+#tcp .note { padding-top: 10px; color: #9d9d9d; }
+#tcp button { display: block; width: 100%; padding: 5px 12px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+#tcp button:hover:enabled { background: #2a2d2e; }
+#tcp button:disabled { cursor: default; }
+#tcp button code, #tcp button span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tcp button span { color: #909090; }
 #toolbar #program { width: 300px; }
 #toolbar #target { max-width: 260px; }
 #toolbar #arguments { flex: 0 1 200px; }
@@ -98,7 +108,7 @@ body:not([data-status="idle"]) #toolbar :is(#program, #target) { width: 130px; }
 #menu > button { text-align: left; }
 #menu label { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 32px; padding: 0 10px; }
 #menu :is(input:not([type="checkbox"]), select) { width: 160px; }
-#track { accent-color: #007acc; }
+#track, #tcp-shown { margin: 0; accent-color: #007acc; }
 #views { display: flex; gap: 2px; }
 
 #info { display: flex; flex: none; gap: 12px; align-items: center; min-height: 32px; padding: 0 12px 2px; }

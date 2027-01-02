@@ -366,6 +366,15 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(graph)
 	})
+	mux.HandleFunc("GET /api/network", func(w http.ResponseWriter, r *http.Request) {
+		var t target
+		err := json.Unmarshal([]byte(r.URL.Query().Get("target")), &t)
+		var n network
+		if err == nil {
+			n, err = dbg.network(r.Context(), t)
+		}
+		reply(w, n, err)
+	})
 	mux.HandleFunc("GET /api/targets", func(w http.ResponseWriter, r *http.Request) {
 		targets, err := cargoTargets(dbg.folder)
 		if err != nil {

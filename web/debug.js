@@ -65,10 +65,12 @@ async function startDebugUI(editor) {
   const languageSelect = document.getElementById("language");
   languageSelect.value = choices.language ?? "auto";
   let state = { status: "idle" };
-  // The mode, "debug" or "profile". Each has its own buttons and panels. Both
+  // The mode: "debug", "profile" or "tcp". Each has its own buttons and panels. Both
   // keep what they have to show.
   let mode = choices.mode ?? "debug";
   choices.modes ??= {}; // by program
+  choices.tcp ??= {}; // by program, whether to show that mode if agd is wrong about it
+  choices.tcpSeen ??= {}; // by program, whether the user has looked at it
   let stop = 0; // the stop whose variables are on screen, 0 if none
   let depth = 0; // the call whose variables are on screen
   let skipTarget = null; // { path, line }, the yellow mark
@@ -514,6 +516,7 @@ async function startDebugUI(editor) {
     targetSelect.replaceChildren(...groups.values());
     targetSelect.selectedIndex = Math.max(0, targets.findIndex((t) => targetKey(t) === chosen));
     showTargets();
+    detectTcp();
   }
   targetSelect.onchange = () => {
     choices.target = targetSelect.value;
@@ -525,7 +528,8 @@ async function startDebugUI(editor) {
     const use = language() === "rust" && targets.length > 0;
     if (benchmarkKey() !== modeKey && state.status === "idle") {
       modeKey = benchmarkKey();
-      setMode(choices.modes[modeKey] ?? mode);
+      setMode(choices.modes[modeKey] ?? (mode === "tcp" ? "debug" : mode));
+      detectTcp();
     }
     targetSelect.hidden = !use;
     programInput.hidden = use;
@@ -581,6 +585,7 @@ async function startDebugUI(editor) {
     threads.setVisible(showsProfile());
     versions.show();
     statusText.textContent = statusText.title = message();
+    showTcp();
     draw();
     if (profiles) showTimes();
   }
@@ -588,10 +593,69 @@ async function startDebugUI(editor) {
     button.onclick = () => {
       setMode(button.dataset.mode);
       choices.mode = choices.modes[modeKey ?? benchmarkKey()] = mode;
+      if (mode === "tcp") choices.tcpSeen[modeKey] = true;
       save();
       showTargets();
     };
   }
+  // What agd found out about the TCP connections of the chosen program
+  let network = null; // { listens, connects, sure, places }, or null if unknown
+  let networkKey = null; // the program that it is for
+  let detecting = 0;
+  const tcpBox = document.getElementById("tcp-shown");
+  const usesTcp = () => Boolean(network && (network.listens || network.connects));
+  const showsTcp = () => Boolean(selectedTarget()) && (choices.tcp[modeKey] ?? usesTcp());
+  async function detectTcp() {
+    const target = selectedTarget(), key = benchmarkKey(), id = ++detecting;
+    if (networkKey !== key) network = null;
+    const found = target ? await request(`/api/network?target=${encodeURIComponent(JSON.stringify(target))}`).catch(() => null) : null;
+    if (id !== detecting) return;
+    network = found;
+    networkKey = key;
+    showTcp();
+    showPanels();
+    // The mode was for another program, or the code has changed.
+    if (mode === "tcp" && !showsTcp() && targetsAsked && state.status === "idle") setMode("debug");
+  }
+  tcpBox.onchange = () => {
+    if (tcpBox.checked === usesTcp()) delete choices.tcp[modeKey];
+    else choices.tcp[modeKey] = tcpBox.checked;
+    save();
+    if (mode === "tcp" && !showsTcp()) setMode("debug");
+    showTcp();
+    showPanels();
+  };
+  const describeTcp = () => !usesTcp() ? "agd found no use of TCP in this program."
+    : network.listens ? `A server: it ${network.sure ? "listens" : "seems to listen"} for TCP connections${network.connects ? ", and also connects to others" : ""}.`
+      : `A client: it ${network.sure ? "connects" : "seems to connect"} to others with TCP.`;
+  function showTcp() {
+    const button = modeButtons.find((b) => b.dataset.mode === "tcp");
+    const isSuggested = mode !== "tcp" && usesTcp() && !choices.tcpSeen[modeKey];
+    button.title = describeTcp();
+    button.classList.toggle("suggested", isSuggested);
+    tcpBox.checked = showsTcp();
+    document.getElementById("tcp-label").hidden = !selectedTarget();
+    if (mode !== "tcp") return;
+    const line = (tag, className, text) => {
+      const e = document.createElement(tag);
+      e.className = className;
+      e.textContent = text;
+      return e;
+    };
+    const places = (network?.places ?? []).map((p) => {
+      const button = line("button", "", "");
+      button.type = "button";
+      button.disabled = p.path.startsWith("../");
+      button.title = p.text;
+      button.append(line("code", "", p.text), line("span", "", `${p.path}:${p.line} · ${p.listens ? "listens" : "connects"}`));
+      button.onclick = () => jump({ path: p.path, line: p.line });
+      return button;
+    });
+    const note = network?.sure ? usesTcp() || !places.length ? "" : "These lines are in the source, but the compiler left them out, as nothing uses them."
+      : !usesTcp() ? "" : "This is a guess from the source code. agd knows for sure after the program was built.";
+    document.getElementById("tcp").replaceChildren(line("p", "", describeTcp()), ...places, ...note ? [line("p", "note", note)] : []);
+  }
+
   const showsProfile = () => state.profiles > 0 && mode === "profile";
 
   // Shows only what can be used now.
@@ -603,7 +667,7 @@ async function startDebugUI(editor) {
     for (const button of modeButtons) {
       button.setAttribute("aria-pressed", button.dataset.mode === mode);
       button.disabled = !idle;
-      button.hidden = !idle && button.dataset.mode !== mode;
+      button.hidden = !idle && button.dataset.mode !== mode || button.dataset.mode === "tcp" && !showsTcp() && mode !== "tcp";
     }
     repeatButton.hidden = !state.canRepeat || mode !== "profile";
     document.body.dataset.status = state.status;
@@ -618,11 +682,13 @@ async function startDebugUI(editor) {
     aside.classList.toggle("profiled", profiled);
     aside.classList.toggle("debugging", debugging);
     outputTitle.hidden = outputPanel.hidden = !hasOutput;
-    aside.hidden = divider.hidden = !debugging && !profiled && !hasOutput;
+    aside.hidden = divider.hidden = !debugging && !profiled && !hasOutput && mode !== "tcp";
   }
 
   function showState(next) {
+    const ended = state.status !== "idle" && next.status === "idle";
     state = next;
+    if (ended) detectTcp(); // there is a newer build
     if (state.status !== "idle" && state.mode) setMode(state.mode); // as another tab can have started it
     showLanguage();
     runButton.disabled = profileButton.disabled = state.status !== "idle";
@@ -818,6 +884,7 @@ async function startDebugUI(editor) {
     fileUpdated(moved) {
       breakpoints = moved;
       draw();
+      detectTcp();
       if (!profiles) return;
       showTimes();
       hotspots.update(); // the functions may have moved

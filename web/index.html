@@ -16,6 +16,7 @@
       <span id="mode" role="group" aria-label="Mode">
         <button type="button" data-mode="debug" aria-pressed="true" title="Stop at breakpoints, step, and look at variables">Debug</button>
         <button type="button" data-mode="profile" aria-pressed="false" title="See where the time goes, and compare versions of the code">Profile</button>
+        <button type="button" data-mode="tcp" aria-pressed="false" hidden>TCP</button>
       </span>
       <input id="program" aria-label="Program to debug" placeholder="Program to debug, e.g. target/debug/app" spellcheck="false" autocomplete="off">
       <select id="target" aria-label="Program to build and debug" title="Run and Profile build this with cargo first" hidden></select>
@@ -48,6 +49,9 @@
           <option value="c">C</option>
           <option value="rust">Rust</option>
         </select>
+      </label>
+      <label id="tcp-label" title="agd shows the TCP mode for programs that use TCP. Change that if it is wrong for this program.">
+        TCP mode <input id="tcp-shown" type="checkbox">
       </label>
       <label id="track-label" class="for-debug" title="Records every malloc and free, to show freed memory, wrong frees and leaks. Applies to the next Run.">
         Track memory <input id="track" type="checkbox">
@@ -121,6 +125,8 @@
   </main>
   <div id="divider" hidden></div>
   <aside hidden>
+    <h2 class="for-tcp">TCP</h2>
+    <div id="tcp" class="for-tcp"></div>
     <h2 class="hot">Hottest functions</h2>
     <div id="hot" class="hot"></div>
     <h2 id="waiting-title" class="hot" hidden title="The time that threads spent waiting, all added up. First the waits for locks.">Waiting</h2>

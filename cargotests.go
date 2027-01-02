@@ -21,7 +21,8 @@ func rustTests(crate string) []string {
 
 type testCollector struct {
 	names []string
-	seen  map[string]bool // files
+	seen  map[string]bool           // files
+	visit func(path, source string) // called for every file, if it isn't nil
 }
 
 // file collects the tests of a file. The files of its modules are in folder.
@@ -34,7 +35,10 @@ func (c *testCollector) file(path, folder, module string) {
 	if err != nil {
 		return
 	}
-	tokens := rustTokens(string(source))
+	if c.visit != nil {
+		c.visit(path, string(source))
+	}
+	tokens, _ := rustTokens(string(source))
 	at := func(i int) string {
 		if i < len(tokens) {
 			return tokens[i]
@@ -134,9 +138,8 @@ func isIdentifier(token string) bool {
 }
 
 // rustTokens splits source into words, string literals and single other
-// characters. Comments are left out.
-func rustTokens(source string) []string {
-	var tokens []string
+// characters, and where each one begins. Comments are left out.
+func rustTokens(source string) (tokens []string, offsets []int) {
 	word := func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
 	for i := 0; i < len(source); {
 		rest := source[i:]
@@ -200,10 +203,10 @@ func rustTokens(source string) []string {
 				n += 1 + length
 			}
 		}
-		tokens = append(tokens, rest[:n])
+		tokens, offsets = append(tokens, rest[:n]), append(offsets, i)
 		i += n
 	}
-	return tokens
+	return tokens, offsets
 }
 
 // quotedLength returns the length of the literal that s starts with.
