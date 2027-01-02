@@ -103,12 +103,18 @@ async function startDebugUI(editor) {
       return Math.min(100, Math.max(lines, ...inside.map((t) => t.percent)));
     },
   });
-  choices.requests ??= {}; // by program
+  choices.commands ??= {}; // that were run as clients, by program
   const requests = createRequests(jump, {
     isVisible: () => mode === "tcp",
-    isServer: () => Boolean(network?.listens),
-    load: () => choices.requests[modeKey],
-    save: (request) => { choices.requests[modeKey] = request; save(); },
+    // Clients for the server at address.
+    suggestions: (address) => {
+      const isWeb = network?.places.some((p) => p.listens && /axum|HttpServer|warp|rocket|tiny_http|hyper/.test(p.text));
+      const colon = address.lastIndexOf(":");
+      return [isWeb ? `curl -i ${address}/` : `echo hello | nc ${address.slice(0, colon)} ${address.slice(colon + 1)}`,
+        ...targets.filter((t) => t.kind === "bin" && targets.indexOf(t) !== targets.indexOf(selectedTarget())).map((t) => `cargo run --bin ${t.name}`)];
+    },
+    load: () => choices.commands[modeKey] ?? [],
+    save: (commands) => { choices.commands[modeKey] = commands; save(); },
   });
   let tried = -1; // state.tried of what is on screen
   let profiles = null; // state.profiles of the one on screen
@@ -116,7 +122,8 @@ async function startDebugUI(editor) {
 
   // What the server says about the last run, if that was in this mode.
   const isOwn = () => !state.mode || state.mode === mode;
-  const message = () => !isOwn() ? "" : state.message === "Running" && state.listening?.length ? `Listening on ${state.listening.join(", ")}` : state.message ?? "";
+  const describeListening = ({ address, beside }) => !beside ? address : beside === address ? `${address}, but agd can't see the requests` : `${beside}. Connect to ${address} instead to see the requests here`;
+  const message = () => !isOwn() ? "" : state.message === "Running" && state.listening?.length ? `Listening on ${state.listening.map(describeListening).join(", ")}` : state.message ?? "";
 
   function modelPath() {
     const uri = editor.getModel()?.uri;
@@ -646,7 +653,7 @@ async function startDebugUI(editor) {
     button.classList.toggle("suggested", isSuggested);
     tcpBox.checked = showsTcp();
     serveButton.textContent = !network || network.listens ? "Start server" : "Run";
-    if (network) requests.show(modeKey, network.places.some((p) => p.listens && /axum|HttpServer|warp|rocket|tiny_http|hyper/.test(p.text)));
+    if (network) requests.show(modeKey);
     document.getElementById("tcp-label").hidden = !selectedTarget();
     if (mode !== "tcp") return;
     const line = (tag, className, text) => {

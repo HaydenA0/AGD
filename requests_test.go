@@ -63,14 +63,14 @@ func TestRequests(t *testing.T) {
 			t.Fatal(err)
 		}
 		st := until("the server", func(st debugState) bool { return len(st.Listening) == 1 })
-		if st.Mode != modeTCP || !strings.HasPrefix(st.Listening[0], "127.0.0.1:") {
+		if st.Mode != modeTCP || !strings.HasPrefix(st.Listening[0].Address, "127.0.0.1:") || st.Listening[0].Beside != "" {
 			t.Fatalf("%+v", st)
 		}
-		return st.Listening[0]
+		return st.Listening[0].Address
 	}
 	send := func(address, data string) {
 		t.Helper()
-		if err := dbg.send(address, []byte(data)); err != nil {
+		if err := dbg.send(address, []byte(data), false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -84,7 +84,7 @@ func TestRequests(t *testing.T) {
 	}
 
 	address := serve("threads")
-	if err := dbg.send("127.0.0.1:1", nil); err == nil {
+	if err := dbg.send("127.0.0.1:1", nil, false); err == nil {
 		t.Error("it sent something to another program")
 	}
 	send(address, "hello you\n")
@@ -110,7 +110,7 @@ func TestRequests(t *testing.T) {
 	if r := last(); r.State != "open" {
 		t.Errorf("before the end of the input: %+v", r)
 	}
-	if err := dbg.endInput(); err != nil {
+	if err := dbg.endInput(last().ID); err != nil {
 		t.Fatal(err)
 	}
 	ends("closed", "end")
@@ -165,7 +165,7 @@ func TestRequests(t *testing.T) {
 	if list := dbg.sentRequests(); list[0].State == "open" || list[0].Broke != nil || list[1].Broke == nil || !list[1].Broke.Sure {
 		t.Errorf("after the end: %+v", list[:2])
 	}
-	if err := dbg.send(address, nil); err == nil {
+	if err := dbg.send(address, nil, false); err == nil {
 		t.Error("it sent something without a server")
 	}
 }

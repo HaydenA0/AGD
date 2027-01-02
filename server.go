@@ -372,28 +372,74 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		w.Write(graph)
 	})
 	mux.HandleFunc("GET /api/requests", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, dbg.sentRequests(), nil)
+		reply(w, dbg.listRequests(), nil)
 	})
-	mux.HandleFunc("POST /api/requests", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/requests/{id}", func(w http.ResponseWriter, r *http.Request) {
+		for _, one := range dbg.sentRequests() {
+			if strconv.Itoa(one.ID) == r.PathValue("id") {
+				reply(w, one, nil)
+				return
+			}
+		}
+		http.NotFound(w, r)
+	})
+	mux.HandleFunc("POST /api/requests/{action}", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Address string `json:"address"`
+			ID      int    `json:"id"`
+			Had     int    `json:"had"`
 			Data    []byte `json:"data"` // in base64
+			On      bool   `json:"on"`   // for hold; or the end of the input follows
 		}
 		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*mostRequest)).Decode(&body)
 		if err == nil {
-			err = dbg.send(body.Address, body.Data)
+			switch r.PathValue("action") {
+			case "send":
+				err = dbg.send(body.Address, body.Data, body.On)
+			case "release":
+				err = dbg.releaseRequest(body.ID, body.Had, body.Data)
+			case "hold":
+				dbg.setHold(body.On)
+			case "end":
+				err = dbg.endInput(body.ID)
+			case "close":
+				err = dbg.closeRequest(body.ID)
+			default:
+				err = errors.New("unknown action")
+			}
 		}
 		if err != nil {
 			fail(w, err)
 		}
 	})
-	mux.HandleFunc("POST /api/requests/end", func(w http.ResponseWriter, r *http.Request) {
-		if err := dbg.endInput(); err != nil {
+	mux.HandleFunc("GET /api/command", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, dbg.lastCommand(), nil)
+	})
+	mux.HandleFunc("POST /api/command/{action}", func(w http.ResponseWriter, r *http.Request) {
+		if !fromOwnUser(r) {
+			http.Error(w, "only the user who runs agd can run commands", http.StatusForbidden)
+			return
+		}
+		var body struct {
+			Text string `json:"text"`
+			End  bool   `json:"end"`
+		}
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		if err == nil {
+			switch r.PathValue("action") {
+			case "run":
+				err = dbg.runCommand(body.Text)
+			case "type":
+				err = dbg.typeToCommand(body.Text, body.End)
+			case "stop":
+				err = dbg.stopCommand()
+			default:
+				err = errors.New("unknown action")
+			}
+		}
+		if err != nil {
 			fail(w, err)
 		}
-	})
-	mux.HandleFunc("POST /api/requests/close", func(w http.ResponseWriter, r *http.Request) {
-		dbg.leaveRequests("left")
 	})
 	mux.HandleFunc("GET /api/network", func(w http.ResponseWriter, r *http.Request) {
 		var t target

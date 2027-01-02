@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -46,8 +47,10 @@ type debugState struct {
 	Tried          int  `json:"tried"`          // goes up when the versions or their results change
 	TryingVersions bool `json:"tryingVersions"` // that is what runs
 
-	Listening []string `json:"listening"` // the addresses of a server in the TCP mode
-	Requested int      `json:"requested"` // goes up when the requests to it change
+	Listening []listeningAt `json:"listening"` // the addresses of a server in the TCP mode
+	Hold      bool          `json:"hold"`      // requests to it wait for the user
+	Commanded int           `json:"commanded"` // goes up when the client command changes
+	Requested int           `json:"requested"` // goes up when the requests to it change
 
 	// Set while stopped. Path, Line, Function, Depth and Scopes belong to the
 	// call on screen, which is one of Calls.
@@ -112,6 +115,10 @@ type debugger struct {
 	requests    []*request // that were sent to a server, the latest last
 	requested   int        // goes up when they change
 	lastRequest int        // the id
+	hold        bool
+	ports       map[netip.Addr]uint16 // the last one of a server that leaves it to the system
+	client      *command              // the last one
+	commanded   int
 	watchers    map[chan struct{}]bool
 }
 
@@ -146,7 +153,8 @@ type session struct {
 	tracker  string // the library that tracks memory, or empty
 	reported bool   // the leaks were printed; only used by run
 	mode     string
-	printed  string // the last output, for the message of a panic; guarded by debugger.mu
+	doors    []*door // guarded by debugger.mu
+	printed  string  // the last output, for the message of a panic; guarded by debugger.mu
 
 	// Guarded by debugger.mu.
 	frame    int    // the stack frame on screen
@@ -203,6 +211,7 @@ func (d *debugger) snapshot() debugState {
 	defer d.mu.Unlock()
 	state := d.state
 	state.Profiles, state.Counted, state.Tried, state.Requested = d.profiles, d.counted, d.tried, d.requested
+	state.Hold, state.Commanded = d.hold, d.commanded
 	return state
 }
 
@@ -434,6 +443,13 @@ func (d *debugger) launch(s *session, program string) error {
 	maps.Copy(environment, s.how.environment)
 	if s.tracker != "" {
 		environment["LD_PRELOAD"] = strings.TrimSuffix(s.tracker+":"+os.Getenv("LD_PRELOAD"), ":")
+	}
+	if s.mode == modeTCP {
+		added, err := d.openDoors(s)
+		if err != nil {
+			d.print("agd: can't take the server's port: " + err.Error() + "\n")
+		}
+		maps.Copy(environment, added)
 	}
 	arguments := map[string]any{
 		"env":      environment,

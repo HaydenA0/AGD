@@ -113,31 +113,46 @@
       </div>
     </section>
     <section id="requests" class="for-tcp" aria-label="Requests" hidden>
-      <div id="request-side">
-        <div class="bar">
-          <strong>Request</strong>
-          <select id="request-format" aria-label="Format">
-            <option value="text" title="Sent as it is">Text</option>
-            <option value="http" title="Lines end with \r\n, and an empty line follows the headers">HTTP</option>
-            <option value="hex" title="Bytes such as 01 ff 0a">Hex</option>
-          </select>
-          <span id="request-size"></span>
-          <select id="request-address" aria-label="Address" hidden></select>
-          <button id="send" class="main" type="button">Send</button>
-        </div>
-        <textarea id="request" aria-label="Request" spellcheck="false"></textarea>
+      <div class="bar">
+        <label title="Each request waits here before the server gets it, so that you can look at it, change it or drop it"><input id="hold" type="checkbox"> Hold requests</label>
+        <div id="request-list"></div>
+        <span id="no-requests"></span>
       </div>
-      <div id="answer-side">
-        <div class="bar">
-          <strong id="answer-title">Answer</strong>
-          <button id="end-request" type="button" hidden title="Tells the server that nothing more comes, but still waits for the answer. Servers that read until the end need this.">End input</button>
-          <button id="close-request" type="button" hidden title="Closes the connection, like a client that gives up">Close</button>
+      <div id="request-sides">
+        <div id="request-side">
+          <div class="bar">
+            <strong id="request-title">Request</strong>
+            <select id="request-format" aria-label="Format">
+              <option value="text" title="Sent as it is">Text</option>
+              <option value="http" title="Lines end with \r\n. If you change the body, Content-Length is adjusted.">HTTP</option>
+              <option value="hex" title="Bytes such as 01 ff 0a">Hex</option>
+            </select>
+            <span id="request-size"></span>
+            <button id="drop" type="button" hidden title="The server never gets this request, and the client's connection is broken off">Drop</button>
+            <button id="send" class="main" type="button">Send again</button>
+          </div>
+          <textarea id="request" aria-label="Request" spellcheck="false"></textarea>
         </div>
-        <div id="answer-state" role="status"></div>
-        <button id="answer-broke" type="button" hidden></button>
-        <pre id="answer"></pre>
-        <div id="sent-requests" hidden></div>
+        <div id="answer-side">
+          <div class="bar">
+            <strong>Answer</strong>
+            <span id="answer-state" role="status"></span>
+            <button id="end-request" type="button" hidden title="Tells the server that nothing more comes. Servers that read until the end need this.">End input</button>
+            <button id="close-request" type="button" hidden title="Closes the connection">Close</button>
+          </div>
+          <button id="answer-broke" type="button" hidden></button>
+          <pre id="answer"></pre>
+        </div>
       </div>
+      <form id="command-form">
+        <span>$</span>
+        <input id="command" aria-label="Command that is a client of the server" list="commands" autocomplete="off" spellcheck="false">
+        <datalist id="commands"></datalist>
+        <button id="command-end" type="button" hidden title="Ends the input of the command, like Ctrl+D">End input</button>
+        <button id="command-stop" type="button" hidden>Stop</button>
+        <button id="command-run" type="submit">Run</button>
+      </form>
+      <pre id="command-output" hidden></pre>
     </section>
     <div id="history" hidden>
       <div class="history-bar">

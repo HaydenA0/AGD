@@ -1,28 +1,29 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 )
 
-// The TCP mode runs a server in the debugger, and sends it requests that the
-// user writes. The server stops where one makes it panic or crash.
+// The TCP mode runs a server in the debugger, and shows what its clients send
+// to it. The server stops where one makes it panic or crash.
 
 const (
-	mostRequests = 20      // that are remembered
-	mostAnswer   = 1 << 20 // bytes
+	mostRequests = 50        // that are remembered
+	mostAnswer   = 256 << 10 // bytes
 	mostRequest  = 1 << 20
 )
 
@@ -30,25 +31,28 @@ const (
 // printed. It exists so that debuggers can stop there.
 const panicFunction = "rust_panic"
 
-// request is one that agd sent to the server, with what came back.
+// request is what a client sent to the server, with what came back.
 type request struct {
 	ID       int       `json:"id"`
 	Address  string    `json:"address"`
+	From     string    `json:"from"` // the client's program, or empty
 	Sent     []byte    `json:"sent"`
+	Held     []byte    `json:"held"`    // waits for the user, and comes after Sent
+	Partial  bool      `json:"partial"` // the end of Held has not arrived yet
+	Unsent   bool      `json:"unsent"`  // the end of Sent never went to the server
 	Answer   []byte    `json:"answer"`
 	CutOff   bool      `json:"cutOff"` // there was more than Answer
 	Began    time.Time `json:"began"`
 	AnswerMs float64   `json:"answerMs"` // until the first byte of the answer
-	// open; or how the connection ended: closed or reset by the server, left by
-	// the user, ended with the program, or failed.
+	// open; answered, if the client sent another one after it; or how the
+	// connection ended: closed or reset by the server, gone with the client, left
+	// or dropped by the user, ended with the program, or failed.
 	State string       `json:"state"`
 	Ended bool         `json:"ended"` // the server was told that no more input comes
 	Error string       `json:"error"`
 	Broke *brokenPlace `json:"broke"` // where the server stopped because of an error meanwhile
 
-	connection *net.TCPConn
-	port       uint16 // of agd's end
-	session    *session
+	link *clientLink
 }
 
 type brokenPlace struct {
@@ -60,7 +64,7 @@ type brokenPlace struct {
 
 // socketsOf returns the addresses that a process listens on, and the ports of the
 // clients whose connections it has accepted and not closed.
-func socketsOf(pid int) (listening []string, clients map[uint16]bool) {
+func socketsOf(pid int) (listening []netip.AddrPort, clients map[uint16]bool) {
 	links, _ := filepath.Glob(fmt.Sprintf("/proc/%d/fd/*", pid))
 	sockets := map[string]bool{}
 	for _, link := range links {
@@ -68,7 +72,7 @@ func socketsOf(pid int) (listening []string, clients map[uint16]bool) {
 			sockets[strings.Trim(name[len("socket:"):], "[]")] = true
 		}
 	}
-	listening, clients = []string{}, map[uint16]bool{}
+	listening, clients = nil, map[uint16]bool{}
 	if len(sockets) == 0 {
 		return listening, clients
 	}
@@ -86,13 +90,13 @@ func socketsOf(pid int) (listening []string, clients map[uint16]bool) {
 				continue
 			}
 			if fields[3] == "0A" {
-				listening = append(listening, local.String())
+				listening = append(listening, local)
 			} else {
 				clients[remote.Port()] = true
 			}
 		}
 	}
-	slices.SortFunc(listening, strings.Compare)
+	slices.SortFunc(listening, netip.AddrPort.Compare)
 	return listening, clients
 }
 
@@ -112,32 +116,6 @@ func parseAddress(text string) (netip.AddrPort, bool) {
 	return netip.AddrPortFrom(ip.Unmap(), binary.BigEndian.Uint16(p)), ok
 }
 
-// watchListening keeps state.Listening up to date until the session ends.
-func (d *debugger) watchListening(s *session) {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-s.done:
-			return
-		case <-ticker.C:
-		}
-		d.mu.Lock()
-		pid, known := s.pid, d.state.Listening
-		d.mu.Unlock()
-		if pid == 0 {
-			continue
-		}
-		if now, _ := socketsOf(pid); !slices.Equal(now, known) {
-			d.update(func(st *debugState) {
-				if d.session == s {
-					st.Listening = now
-				}
-			})
-		}
-	}
-}
-
 // sentRequests returns the requests so far, the latest first.
 func (d *debugger) sentRequests() []request {
 	d.mu.Lock()
@@ -145,14 +123,52 @@ func (d *debugger) sentRequests() []request {
 	list := []request{}
 	for _, r := range slices.Backward(d.requests) {
 		one := *r
-		one.Answer = slices.Clone(r.Answer)
+		one.Sent, one.Answer = slices.Clone(r.Sent), slices.Clone(r.Answer)
+		if r.link.current == r && len(r.link.held) > 0 {
+			one.Held = slices.Clone(r.link.held)
+			one.Partial = !isWhole(one.Held)
+		}
 		list = append(list, one)
 	}
 	return list
 }
 
-// changeRequest changes r, and tells the page about it.
-func (d *debugger) changeRequest(r *request, change func()) {
+// isWhole tells whether data has the end of its last HTTP request. For other
+// protocols nobody knows, so it is true.
+func isWhole(data []byte) bool {
+	first, _, _ := bytes.Cut(data, []byte("\n"))
+	if !httpRequest.Match(first) {
+		return true
+	}
+	r, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(data)))
+	if err != nil {
+		return !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF)
+	}
+	_, err = io.Copy(io.Discard, r.Body)
+	return err == nil
+}
+
+var httpRequest = regexp.MustCompile(`^[A-Z]+ \S+ HTTP/1\.[01]\r?$`)
+
+// requestSummary is a request in the list, without all of its bytes.
+type requestSummary struct {
+	request
+	Sent   []byte `json:"sent"` // the beginning
+	Answer []byte `json:"answer"`
+	Held   bool   `json:"held"`
+}
+
+func (d *debugger) listRequests() []requestSummary {
+	list := []requestSummary{}
+	for _, r := range d.sentRequests() {
+		first := slices.Concat(r.Sent, r.Held)
+		list = append(list, requestSummary{r, first[:min(len(first), 200)], nil, len(r.Held) > 0})
+	}
+	return list
+}
+
+// changeRequests changes the requests, and tells the page about it.
+func (d *debugger) changeRequests(change func()) {
 	d.update(func(*debugState) {
 		change()
 		d.requested++
@@ -160,126 +176,143 @@ func (d *debugger) changeRequest(r *request, change func()) {
 }
 
 // send opens a connection to the server that is being debugged, and sends data
-// to it. The answer arrives in sentRequests. The connection stays open until
-// the server closes it or the next request is sent: a simple server serves one
-// after the other, so an old one would block the new one.
-func (d *debugger) send(address string, data []byte) error {
+// to it, to repeat a request. end tells the server that nothing more comes. The
+// connection stays open until the server closes it or agd sends the next one:
+// a simple server serves one after the other, so an old one would block the new one.
+func (d *debugger) send(address string, data []byte, end bool) error {
 	if len(data) > mostRequest {
 		return fmt.Errorf("the request is longer than %d bytes", mostRequest)
 	}
 	d.mu.Lock()
-	session := d.session
-	allowed := session != nil && slices.Contains(d.state.Listening, address)
+	s := d.session
+	var to *door
+	if s != nil && slices.ContainsFunc(d.state.Listening, func(at listeningAt) bool { return at.Address == address }) {
+		for _, o := range s.doors {
+			if o.address == address {
+				to = o
+			}
+		}
+	}
 	d.mu.Unlock()
-	if !allowed { // agd only talks to the user's own server
+	if to == nil { // agd only talks to the user's own server
 		return errors.New("the server is not listening there")
 	}
-	d.leaveRequests("left")
-
-	to, err := netip.ParseAddrPort(address)
+	for _, l := range d.openLinks(func(l *clientLink) bool { return l.client == nil }) {
+		d.finish(l, "left", "")
+	}
+	server, err := dialServer(to.server, 0)
 	if err != nil {
 		return err
 	}
-	if to.Addr().IsUnspecified() { // it listens on all addresses
-		local := netip.AddrFrom4([4]byte{127, 0, 0, 1})
-		if to.Addr().Is6() {
-			local = netip.IPv6Loopback()
-		}
-		to = netip.AddrPortFrom(local, to.Port())
-	}
-	r := &request{Address: address, Sent: data, Answer: []byte{}, Began: time.Now(), State: "open", session: session}
-	connection, err := net.DialTimeout("tcp", to.String(), 2*time.Second)
-	if err != nil {
-		r.State, r.Error = "failed", err.Error()
-	} else {
-		r.connection = connection.(*net.TCPConn)
-		r.port = r.connection.LocalAddr().(*net.TCPAddr).AddrPort().Port()
-	}
-	d.changeRequest(r, func() {
-		d.lastRequest++
-		r.ID = d.lastRequest
-		d.requests = append(d.requests, r)
-		if len(d.requests) > mostRequests {
-			d.requests = slices.Delete(d.requests, 0, 1)
-		}
+	l := d.newLink(s, to, nil)
+	l.from = "agd"
+	l.reach(server)
+	d.changeRequests(func() {
+		d.turn(l)
+		l.release(data)
+		l.ended, l.current.Ended = end, end
 	})
-	if err != nil {
-		return nil
-	}
-	go r.connection.Write(data) // a server that is stopped doesn't read
-	go d.receive(r)
+	go d.fromServer(l)
 	return nil
 }
 
-// receive reads the answer until the connection ends.
-func (d *debugger) receive(r *request) {
-	defer r.connection.Close()
-	buffer := make([]byte, 32<<10)
-	for {
-		n, err := r.connection.Read(buffer)
-		took := time.Since(r.Began).Seconds() * 1000
-		d.changeRequest(r, func() {
-			if n > 0 && len(r.Answer) == 0 {
-				r.AnswerMs = took
-			}
-			keep := min(n, mostAnswer-len(r.Answer))
-			r.Answer = append(r.Answer, buffer[:keep]...)
-			r.CutOff = r.CutOff || keep < n
-			if err == nil || r.State != "open" {
-				return
-			}
-			switch {
-			case errors.Is(err, io.EOF):
-				r.State = "closed"
-			case errors.Is(err, syscall.ECONNRESET):
-				r.State = "reset"
-			default:
-				r.State, r.Error = "failed", err.Error()
-			}
-		})
-		if err != nil {
-			return
+func (d *debugger) openLinks(which func(l *clientLink) bool) []*clientLink {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var open []*clientLink
+	for _, r := range d.requests {
+		if l := r.link; l.current == r && !l.over && which(l) {
+			open = append(open, l)
 		}
 	}
+	return open
 }
 
 // leaveRequests closes the connections that are still open.
 func (d *debugger) leaveRequests(state string) {
-	d.mu.Lock()
-	var open []*request
-	for _, r := range d.requests {
-		if r.State == "open" {
-			open = append(open, r)
-		}
-	}
-	d.mu.Unlock()
-	for _, r := range open {
-		d.changeRequest(r, func() {
-			if r.State == "open" {
-				r.State = state
-			}
-		})
-		r.connection.Close()
+	for _, l := range d.openLinks(func(*clientLink) bool { return true }) {
+		d.finish(l, state, "")
 	}
 }
 
-// endInput tells the server that the request has no more input. A server that
-// reads until the end waits for that.
-func (d *debugger) endInput() error {
-	d.mu.Lock()
-	var last *request
-	if len(d.requests) > 0 {
-		last = d.requests[len(d.requests)-1]
+// openRequest returns the link of a request whose connection is still open.
+func (d *debugger) openRequest(id int) (*clientLink, error) {
+	for _, l := range d.openLinks(func(l *clientLink) bool { return l.current.ID == id }) {
+		return l, nil
 	}
-	if last == nil || last.State != "open" || last.Ended {
-		d.mu.Unlock()
-		return errors.New("there is no open connection")
-	}
-	d.mu.Unlock()
-	if err := last.connection.CloseWrite(); err != nil {
+	return nil, errors.New("the connection of this request has ended")
+}
+
+// closeRequest drops a request that is held, or closes its connection.
+func (d *debugger) closeRequest(id int) error {
+	l, err := d.openRequest(id)
+	if err != nil {
 		return err
 	}
-	d.changeRequest(last, func() { last.Ended = true })
+	d.mu.Lock()
+	state := "left"
+	if len(l.held) > 0 {
+		state = "dropped"
+	}
+	d.mu.Unlock()
+	d.finish(l, state, "")
+	return nil
+}
+
+// releaseRequest lets a request go that is held. data takes its place, unless
+// it is nil. had is how much of it the user saw; what came since then stays.
+func (d *debugger) releaseRequest(id, had int, data []byte) error {
+	if len(data) > mostRequest {
+		return fmt.Errorf("the request is longer than %d bytes", mostRequest)
+	}
+	l, err := d.openRequest(id)
+	if err != nil {
+		return err
+	}
+	err = errors.New("the request is not held")
+	d.changeRequests(func() {
+		if l.over || len(l.held) == 0 || had > len(l.held) {
+			return
+		}
+		err = nil
+		if data == nil {
+			l.release(nil)
+			return
+		}
+		rest := slices.Clone(l.held[had:])
+		l.release(data)
+		l.held = rest
+	})
+	return err
+}
+
+// setHold turns holding requests on or off. Turning it off lets all of them go.
+func (d *debugger) setHold(on bool) {
+	links := d.openLinks(func(l *clientLink) bool { return !on && len(l.held) > 0 })
+	d.changeRequests(func() {
+		d.hold = on
+		for _, l := range links {
+			if len(l.held) > 0 && !l.over {
+				l.release(nil)
+			}
+		}
+	})
+}
+
+// endInput tells the server that a request of agd has no more input. A server
+// that reads until the end waits for that.
+func (d *debugger) endInput(id int) error {
+	l, err := d.openRequest(id)
+	if err != nil {
+		return err
+	}
+	if l.client != nil {
+		return errors.New("only the client can end its input")
+	}
+	d.changeRequests(func() {
+		l.ended, l.current.Ended = true, true
+		l.changed.Broadcast()
+	})
 	return nil
 }
 
@@ -290,7 +323,7 @@ func (d *debugger) endInput() error {
 func (d *debugger) broke(message string, at call, clients map[uint16]bool) {
 	var during []*request
 	for _, r := range d.requests {
-		if r.connection != nil && r.session == d.session && clients[r.port] {
+		if l := r.link; l.current == r && l.session == d.session && clients[l.port] {
 			during = append(during, r)
 		}
 	}
