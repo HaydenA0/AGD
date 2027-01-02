@@ -272,7 +272,7 @@ func (d *debugger) addCounts(ctx context.Context, p *profile, t *target, program
 	}
 	run := &progress{d: d, what: "Counting allocations", timed: p.cpu.Seconds(), slowdown: last(func(r *savedRun) float64 { return r.AllocationSlowdown })}
 	d.update(func(st *debugState) { st.Message = run.text(0) })
-	allocations, err := d.countAllocations(ctx, program, how, input, p.ended, run)
+	allocations, err := countAllocations(ctx, d.folder, program, how, input, p.ended, run)
 	if err == nil {
 		counts.allocations, counts.allocationSlowdown = allocations, slowdown(run)
 		show(counts)

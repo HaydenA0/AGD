@@ -48,7 +48,8 @@ func (how launchOptions) preloaded(program, library string) *exec.Cmd {
 // countAllocations runs the program once more, with a library that counts every
 // allocation and its call stack. It is the same program that was timed, because
 // the compiler can leave out other allocations in another build.
-func (d *debugger) countAllocations(ctx context.Context, program string, how launchOptions, input string, ended syscall.WaitStatus, progress *progress) (*allocationCounts, error) {
+// folder has the source code.
+func countAllocations(ctx context.Context, folder, program string, how launchOptions, input string, ended syscall.WaitStatus, progress *progress) (*allocationCounts, error) {
 	library, err := buildLibrary("allocations", slices.Concat(stacksSource, allocationsSource), "-lgcc_s")
 	if err != nil {
 		return nil, err
@@ -70,7 +71,7 @@ func (d *debugger) countAllocations(ctx context.Context, program string, how lau
 		addresses = append(addresses, s.callers...)
 	}
 	u.complete = true // the program is gone
-	places := findPlaces(u, d.folder, addresses)
+	places := findPlaces(u, folder, addresses)
 	counts := &allocationCounts{functions: map[sourceLine]allocations{}, lines: map[sourceLine]allocations{}}
 	for _, s := range stacks {
 		counts.total = counts.total.plus(s.allocations)

@@ -375,7 +375,26 @@ function createVersions(editor, jump, { canTry, hasProject, showError, getProgra
       text.textContent = high >= 1000 ? `${+(ms / 1000).toFixed(4)} s` : `${+ms.toFixed(4)} ms`;
       axis.append(text);
     }
-    const rows = [element("span", "head", ""), axis, element("span", "head number", "Wall time"), element("span", "head number", "CPU time"), element("span", "head number", "vs version 1"), element("span", "head", "")];
+    // Only once they are measured, which is after the times.
+    const hasMemory = results.some((r) => r.memory);
+    plot.classList.toggle("memory", hasMemory);
+    const heads = [["Wall time", "From start to end"], ["CPU time", "In all threads together"], ["vs version 1", "The wall time"]];
+    if (hasMemory) heads.push(["Allocations", "In one run, with all that the program does to start"], ["Allocating", "The CPU time for allocating and freeing memory, without the time in the kernel"]);
+    const rows = [element("span", "head", ""), axis, ...heads.map(([text, title]) => {
+      const head = element("span", "head number", text);
+      head.title = title;
+      return head;
+    }), element("span", "head", "")];
+    const memoryOf = ({ memory: m }) => {
+      if (!hasMemory) return [];
+      if (!m) return [element("span", ""), element("span", "")];
+      const count = element("span", "number", number(m.count)), spent = element("span", "number");
+      count.title = `${many(m.count, "allocation")} of ${formatBytes(m.bytes)} together`;
+      const ms = m.ms * 1000 < 0.1 ? "0.1 µs" : m.ms >= 1 ? time(m.ms) : formatMs(m.ms, true);
+      spent.textContent = m.unknown ? "–" : m.atMost ? `<${ms.replace("<", "")}` : `${ms} · ${formatPart(m.part)}`;
+      spent.title = m.unknown ? `Not known: ${m.unknown}` : m.atMost ? "Too little to tell how much" : `${formatPart(m.part)} of the CPU time`;
+      return [count, spent];
+    };
     results.forEach((r, i) => {
       const isBest = current.fastest?.includes(i) && current.fastest.length < results.length;
       const name = element("span", `name${isBest ? " best" : ""}`, `Version ${i + 1}`);
@@ -397,7 +416,7 @@ function createVersions(editor, jump, { canTry, hasProject, showError, getProgra
         else action = useButton(i);
       }
       rows.push(name, strip, element("span", "number", medians[i] === null ? "" : time(medians[i])), element("span", "number cpu", cpu),
-        element("span", "number", change === null ? "" : `${change > 0 ? "+" : change < 0 ? "−" : ""}${Math.abs(change).toFixed(1)}%`), action);
+        element("span", "number", change === null ? "" : `${change > 0 ? "+" : change < 0 ? "−" : ""}${Math.abs(change).toFixed(1)}%`), ...memoryOf(r), action);
       if (r.note) rows.push(element("span", "note", `Version ${i + 1}: ${r.note}.`));
     });
     plot.replaceChildren(...rows);
@@ -416,7 +435,7 @@ function createVersions(editor, jump, { canTry, hasProject, showError, getProgra
       place.textContent = `${current.path}:${current.line}${lines > 1 ? `–${current.line + lines - 1}` : ""}`;
     }
     message.className = error ? "error" : current.verdict && !running ? "verdict" : "";
-    message.textContent = error || (running ? runningMessage : current.verdict) || hintText();
+    message.textContent = error || (running ? [current.verdict, runningMessage].filter(Boolean).join(". ") : current.verdict) || hintText();
     if (wasProject !== current.project) { // the cards are of the other kind
       cards.replaceChildren();
       wasProject = current.project;

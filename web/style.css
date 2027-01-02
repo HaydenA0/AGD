@@ -503,6 +503,7 @@ main:has(#versions-diff:not([hidden])) #editor { display: none; }
 #versions textarea:read-only { color: #9d9d9d; }
 #versions .card-errors { max-height: 180px; margin: 0; padding: 6px 8px; overflow: auto; border-top: 1px solid #333337; color: #f48771; font: 12px monospace; }
 #versions-plot { display: grid; flex: none; grid-template-columns: max-content minmax(120px, 1fr) repeat(4, max-content); gap: 2px 14px; align-items: center; }
+#versions-plot.memory { grid-template-columns: max-content minmax(120px, 1fr) repeat(6, max-content); }
 #versions-plot .head { color: #9d9d9d; font-size: 12px; }
 #versions-plot .number { text-align: right; font-variant-numeric: tabular-nums; }
 #versions-plot .cpu, #versions-plot .used { color: #9d9d9d; }

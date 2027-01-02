@@ -64,6 +64,8 @@ type versionResult struct {
 	Runs   []versionRun `json:"runs"`
 	WallMs float64      `json:"wallMs"` // the median
 	CPUMs  float64      `json:"cpuMs"`
+
+	Memory *versionMemory `json:"memory"` // nil until it is measured
 }
 
 type versionRun struct {
@@ -293,6 +295,13 @@ func (d *debugger) backup(v *versions) (string, error) {
 		if i < len(v.Results) && v.Results[i].WallMs > 0 {
 			r := v.Results[i]
 			fmt.Fprintf(&text, "----- %d runs, median wall time %.3f ms, CPU time %.3f ms -----\n", len(r.Runs), r.WallMs, r.CPUMs)
+			if m := r.Memory; m != nil {
+				fmt.Fprintf(&text, "----- %d allocations, %d bytes", m.Count, m.Bytes)
+				if m.Unknown == "" {
+					fmt.Fprintf(&text, ", allocating took %s%.3f ms", map[bool]string{true: "less than "}[m.AtMost], m.Ms)
+				}
+				text.WriteString(" -----\n")
+			}
 		}
 		text.WriteString(code + "\n")
 	}
@@ -567,13 +576,14 @@ func (d *debugger) tryVersions(root *os.Root, v versions, t *target, arguments [
 	d.mu.Unlock()
 	go func() {
 		message, err := d.measureVersions(ctx, current, put, *t, arguments, input)
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && current.Verdict == "" {
 			message = "Stopped. Your files were not changed"
 			if slices.ContainsFunc(current.Results, func(r versionResult) bool { return r.State != "failed" }) {
 				current.Results, current.Tried = nil, ""
 			}
 		} else if err != nil {
 			message = "Could not try the versions: " + err.Error()
+			current.Verdict, current.Fastest = "", nil
 			current.Results, current.Tried = nil, ""
 		}
 		d.mu.Lock()
@@ -740,18 +750,14 @@ func (d *debugger) measureVersions(ctx context.Context, v *versions, put []func(
 	}
 
 	how := t.launch(box.folder, home, arguments)
-	type output struct {
-		hash   [sha256.Size]byte
-		status syscall.WaitStatus
-	}
-	outputs := make([]map[output]bool, len(put))
+	outputs := make([]map[versionOutput]bool, len(put))
 	run := func(i int) (versionRun, error) {
 		one, hash, status, err := runVersion(ctx, how, programs[i], input)
 		if err == nil {
 			if outputs[i] == nil {
-				outputs[i] = map[output]bool{}
+				outputs[i] = map[versionOutput]bool{}
 			}
-			outputs[i][output{hash, status}] = true
+			outputs[i][versionOutput{hash, status}] = true
 		}
 		return one, err
 	}
@@ -813,7 +819,70 @@ func (d *debugger) measureVersions(ctx context.Context, v *versions, put []func(
 		}
 	}
 	v.Fastest, v.Verdict = judge(v.Results)
-	return v.Verdict, nil
+	if err := show(); err != nil {
+		return "", err
+	}
+
+	// Now everything that can't change the verdict any more.
+	message := ""
+	for i := range v.Results {
+		r := &v.Results[i]
+		if len(outputs[i]) == 0 {
+			continue
+		}
+		var ended versionOutput
+		for ended = range outputs[i] {
+		}
+		run := &progress{d: d, what: fmt.Sprintf("Counting the allocations of version %d of %d", i+1, len(put)), timed: r.CPUMs / 1000}
+		d.update(func(st *debugState) { st.Message = run.text(0) })
+		memory, err := measureMemory(ctx, box.folder, programs[i], how, input, r.CPUMs, ended, run)
+		if ctx.Err() != nil {
+			return v.Verdict + ". Stopped before all allocations were counted", nil
+		}
+		if err != nil {
+			message += fmt.Sprintf(". The allocations of version %d were not counted: %s", i+1, err)
+			continue
+		}
+		r.Memory = memory
+		if err := show(); err != nil {
+			return "", err
+		}
+	}
+	v.Verdict += memoryDifference(v.Results, v.Fastest)
+	return v.Verdict + message, nil
+}
+
+// versionOutput is how a run ended, and a hash of what it printed.
+type versionOutput struct {
+	hash   [sha256.Size]byte
+	status syscall.WaitStatus
+}
+
+// memoryDifference adds to the verdict how the allocations of the fastest
+// version are different from those of version 1. That doesn't have to be the
+// reason, but it often is.
+func memoryDifference(results []versionResult, fastest []int) string {
+	if len(fastest) != 1 || fastest[0] == 0 {
+		return ""
+	}
+	before, now := results[0].Memory, results[fastest[0]].Memory
+	if before == nil || now == nil {
+		return ""
+	}
+	a, b := float64(before.Count), float64(now.Count)
+	if math.Abs(a-b) < 0.1*max(a, b) || max(a, b) < 100 {
+		return ""
+	}
+	return fmt.Sprintf(". It allocates %s times instead of %s", thousands(now.Count), thousands(before.Count))
+}
+
+// thousands writes 12345 as 12,345.
+func thousands(n uint64) string {
+	text := fmt.Sprint(n)
+	for i := len(text) - 3; i > 0; i -= 3 {
+		text = text[:i] + "," + text[i:]
+	}
+	return text
 }
 
 // many is for "1 version doesn't" and "2 versions don't".

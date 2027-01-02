@@ -288,3 +288,80 @@ func TestJudge(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionsMemory(t *testing.T) {
+	dbg, root, app := versionsProject(t)
+	source := `fn main() {
+    let mut total = 0;
+    for i in 0..300_000u64 {
+        let b = std::hint::black_box([i; 4]);
+        total += b[1];
+    }
+    println!("{total}");
+}
+`
+	writeFiles(t, filepath.Join(dbg.folder, "src/main.rs"), source)
+	v := versions{Path: "src/main.rs", Line: 4, Runs: 8, Texts: []string{"        let b = std::hint::black_box([i; 4]);", "        let b = std::hint::black_box(Box::new([i; 4]));"}}
+	if err := dbg.tryVersions(root, v, &app, nil); err != nil {
+		t.Fatal(err)
+	}
+	message := waitFor(t, dbg, "idle").Message
+	got := dbg.lastVersions()
+	without, with := got.Results[0].Memory, got.Results[1].Memory
+	if without == nil || with == nil {
+		t.Fatalf("%s: %+v", message, got)
+	}
+	if with.Count-without.Count != 300_000 || with.Bytes-without.Bytes != 32*300_000 || without.Count > 50 {
+		t.Errorf("counted %+v and %+v", without, with)
+	}
+	// Each iteration does little else than to allocate.
+	if with.Unknown != "" || with.AtMost || with.Part < 0.4 || with.Ms > got.Results[1].CPUMs {
+		t.Errorf("the time is %+v of %f ms", with, got.Results[1].CPUMs)
+	}
+	if without.Unknown == "" && without.Part > 0.2 {
+		t.Errorf("without allocations it is %+v", without)
+	}
+	if !slices.Equal(got.Fastest, []int{0}) || strings.Contains(message, "allocat") {
+		t.Errorf("%s: %+v", message, got)
+	}
+	if text := read(t, got.Backup); !strings.Contains(text, " allocations, ") || !strings.Contains(text, "allocating took") {
+		t.Error(text)
+	}
+
+	// The other way round, it is part of the verdict.
+	writeFiles(t, filepath.Join(dbg.folder, "src/main.rs"), strings.Replace(source, v.Texts[0], v.Texts[1], 1))
+	v.Texts[0], v.Texts[1] = v.Texts[1], v.Texts[0]
+	if err := dbg.tryVersions(root, v, &app, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Stopping now keeps the times.
+	for deadline := time.Now().Add(20 * time.Second); dbg.lastVersions().Verdict == "" && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	dbg.stop()
+	if message, got := dbg.snapshot().Message, dbg.lastVersions(); !strings.Contains(message, "Version 2 is the fastest") || !strings.Contains(message, "Stopped before all allocations") || got.Results == nil || got.Verdict == "" {
+		t.Errorf("%s: %+v", message, got)
+	}
+}
+
+func TestMemoryDifference(t *testing.T) {
+	with := func(count uint64) versionResult {
+		return versionResult{Memory: &versionMemory{allocations: allocations{Count: count}}}
+	}
+	for _, c := range []struct {
+		before, now uint64
+		want        string
+	}{
+		{40000, 1200, ". It allocates 1,200 times instead of 40,000"},
+		{1234567, 0, ". It allocates 0 times instead of 1,234,567"},
+		{1000, 950, ""},
+		{20, 10, ""},
+	} {
+		if got := memoryDifference([]versionResult{with(c.before), with(c.now)}, []int{1}); got != c.want {
+			t.Errorf("%d and %d: %q", c.before, c.now, got)
+		}
+	}
+	if got := memoryDifference([]versionResult{with(1000), with(5)}, []int{0, 1}); got != "" {
+		t.Errorf("a tie: %q", got)
+	}
+}
