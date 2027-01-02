@@ -277,7 +277,7 @@ func TestJudge(t *testing.T) {
 		text    string
 	}{
 		{[]versionResult{runs(100, 1, 2, 3, 4), runs(80, 1, 2, 3, 4)}, []int{1}, "Version 2 is the fastest: 82 ms, 20% less than version 1 (102 ms)"},
-		{[]versionResult{runs(80, 1, 2, 3, 4), runs(100, 1, 2, 3, 4)}, []int{0}, "your code, is the fastest"},
+		{[]versionResult{runs(80, 1, 2, 3, 4), runs(100, 1, 2, 3, 4)}, []int{0}, "Version 1 is still the fastest"},
 		{[]versionResult{runs(100, -9, 5, 0, 7), runs(101, 3, -8, 6, 0)}, []int{0, 1}, "No clear difference: both versions"},
 		{[]versionResult{runs(100, 0, 0.1), runs(100.5, 0, 0.1)}, []int{0, 1}, "No clear difference"}, // under 1%
 		{[]versionResult{runs(100, 1, 2), runs(80, 1, 2, 900), runs(80, 2, 1)}, []int{1, 2}, "Versions 2 and 3 are the fastest"},

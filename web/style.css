@@ -464,7 +464,22 @@ main:has(#history:not([hidden])) #threads { display: none; }
 .monaco-editor .try-versions { padding: 3px 10px; border: 0; border-radius: 4px; background: #094771; color: #ffffff; font: 12px system-ui, sans-serif; box-shadow: 0 2px 8px #00000080; white-space: nowrap; cursor: pointer; z-index: 30; }
 .monaco-editor .try-versions:hover { background: #0b5a8f; }
 .versions-lines { box-shadow: inset 2px 0 #338ced; background: #338ced14; }
-main:has(#history:not([hidden])) #versions { display: none; }
+main:has(#history:not([hidden])) :is(#versions, #versions-diff) { display: none; }
+main:has(#versions-diff:not([hidden])) #editor { display: none; }
+#versions-diff { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+#versions-diff .bar { display: flex; align-items: center; justify-content: space-between; padding: 2px 12px; color: #9d9d9d; }
+#versions-diff .bar button { padding: 4px 10px; border: 0; border-radius: 4px; background: none; color: #cccccc; font: inherit; cursor: pointer; }
+#versions-diff .bar button:hover { background: #37373d; }
+#versions-diff .diff { flex: 1; min-height: 0; }
+#versions .card-head .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#versions .card-head .use { padding: 1px 8px; }
+#versions .card-note { padding: 2px 8px 8px; color: #7d7d7d; }
+#versions .card-files { display: flex; flex-direction: column; align-items: flex-start; max-height: 120px; padding: 0 0 6px; overflow: auto; }
+#versions .card-files button { padding: 2px 8px; font-family: monospace; }
+#versions .card-files .added { color: #6fd08c; }
+#versions .card-files .removed { color: #f48771; }
+#versions .card.disk { border-style: dashed; }
+#versions-start select { max-width: 220px; padding: 4px 6px; border: 0; border-radius: 4px; background: #2d2d30; color: #cccccc; font: inherit; }
 #versions { display: flex; flex: none; flex-direction: column; gap: 8px; max-height: 60%; padding: 6px 12px 10px; overflow: auto; border-top: 1px solid #3c3c3c; background: #1b1b1d; }
 #versions button { flex: none; padding: 4px 10px; border: 0; border-radius: 4px; background: none; color: #cccccc; font: inherit; cursor: pointer; }
 #versions button:hover:enabled { background: #37373d; color: #ffffff; }

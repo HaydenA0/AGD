@@ -19,6 +19,7 @@
       <input id="arguments" aria-label="Arguments for the program" placeholder="Arguments" title="Arguments for the program. Use quotes around ones with spaces." spellcheck="false" autocomplete="off" hidden>
       <button id="run" class="main" title="Runs the program until it ends or comes to a breakpoint. To set one, click next to a line number.">Run</button>
       <button id="profile" class="main" type="button" title="Shows the time of each function and hot line. The program runs again to measure branch and cache misses, and again to count its allocations, a program with threads once more to see what they do and where they wait, and a Rust program once more to count its calls.">Profile</button>
+      <button id="keep-version" type="button" hidden title="Remembers the code as it is now. Then you can edit the files in your own editor, and compare the speed with this version.">Keep as version</button>
       <span id="steps" role="group" aria-label="Go on" hidden>
         <button id="next" type="button" disabled title="Run this line and stop at the next one">Next line</button>
         <button id="step-in" type="button" disabled title="Go inside the function called on this line">Step inside</button>
@@ -31,7 +32,8 @@
     </form>
     <div id="menu" popover>
       <button id="menu-history" type="button" title="All saved profiles of this folder, and two of them compared">History of profiles</button>
-      <button id="menu-versions" type="button" hidden title="The versions that you tried last">Last tried versions</button>
+      <button id="menu-compare" type="button" hidden title="Compares the speed of your files with an older version: one that you kept, the last profile or the last commit">Compare versions of the code</button>
+      <button id="menu-versions" type="button" hidden title="The versions of some lines that you tried last">Last tried lines</button>
       <label title="Profiles of the same program, arguments and input are compared with each other. Give a name if one of these stays the same but the program does other work, or the other way round.">
         Benchmark <input id="benchmark-name" placeholder="Name (optional)" spellcheck="false" autocomplete="off">
       </label>
@@ -82,7 +84,11 @@
       <div id="threads-tip" hidden></div>
     </section>
     <div id="editor"></div>
-    <section id="versions" aria-label="Versions of the selected lines" hidden>
+    <section id="versions-diff" aria-label="Changes of a version" hidden>
+      <div class="bar"><span></span><button type="button">Close</button></div>
+      <div class="diff"></div>
+    </section>
+    <section id="versions" aria-label="Versions" hidden>
       <div id="versions-bar">
         <button id="versions-place" type="button" title="Go to the lines"></button>
         <span id="versions-message" role="status"></span>
@@ -92,6 +98,7 @@
       <div id="versions-cards"></div>
       <div id="versions-start">
         <button id="versions-add" type="button">+ version</button>
+        <select id="versions-from" aria-label="Add an older version" title="Compare with an older version too" hidden></select>
         <label>Runs of each <input id="versions-runs" type="number" min="5" max="1000" value="20"></label>
         <button id="versions-try" class="main" type="button" title="Compiles all versions in a copy of the project. If there are no errors, they run in turns. Your files are not changed.">Compile and run</button>
       </div>

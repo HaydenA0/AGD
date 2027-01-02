@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 
 const (
 	mostVersions = 8
+	defaultRuns  = 20
 	leastRuns    = 5 // with fewer nothing can be told apart
 	mostRuns     = 1000
 	keptBackups  = 50
@@ -34,16 +36,22 @@ const (
 )
 
 // versions is what the user tries, with the results. It is saved after every
-// change, so it is still there after a crash.
+// change, so it is still there after a crash. That is either some lines of a
+// file, or the whole project, see snapshots.go.
 type versions struct {
 	Path    string   `json:"path"`
 	Line    int      `json:"line"`    // the first one of the lines
 	Texts   []string `json:"texts"`   // the first is what was in the file
 	Applied int      `json:"applied"` // the one that is in the file now
-	Runs    int      `json:"runs"`    // of each
-	Open    bool     `json:"open"`    // whether the page shows it
 
-	Results []versionResult `json:"results"` // as many as Texts, or none
+	Project bool     `json:"project"`
+	Trees   []string `json:"trees"` // the ids of snapshots
+	Tried   string   `json:"tried"` // what was in the files for the results, if that is another one
+
+	Runs int  `json:"runs"` // of each
+	Open bool `json:"open"` // whether the page shows it
+
+	Results []versionResult `json:"results"` // as many as Texts or all(), or none
 	Verdict string          `json:"verdict"`
 	Fastest []int           `json:"fastest"` // several if they are too close
 	Backup  string          `json:"backup"`  // the text file with all versions
@@ -66,7 +74,21 @@ type versionRun struct {
 func (v *versions) clone() *versions {
 	c := *v
 	c.Texts, c.Fastest, c.Results = slices.Clone(v.Texts), slices.Clone(v.Fastest), slices.Clone(v.Results)
+	c.Trees = slices.Clone(v.Trees)
 	return &c
+}
+
+// all returns the ids of the snapshots that are compared.
+func (v *versions) all() []string {
+	if v.Tried == "" {
+		return slices.Clone(v.Trees)
+	}
+	return append(slices.Clone(v.Trees), v.Tried)
+}
+
+// same reports whether both compare the same code.
+func (v *versions) same(o *versions) bool {
+	return v.Project == o.Project && slices.Equal(v.Trees, o.Trees) && v.Path == o.Path && v.Line == o.Line && slices.Equal(v.Texts, o.Texts)
 }
 
 // versionsFolder returns where the versions and their backups are kept.
@@ -99,7 +121,7 @@ func (d *debugger) lastVersions() *versions {
 		}
 		data, err := os.ReadFile(filepath.Join(folder, "last.json"))
 		v := &versions{}
-		if err != nil || json.Unmarshal(data, v) != nil || len(v.Texts) == 0 {
+		if err != nil || json.Unmarshal(data, v) != nil || !v.Project && len(v.Texts) == 0 {
 			return nil
 		}
 		// It was interrupted. Without all runs there is no result.
@@ -108,7 +130,7 @@ func (d *debugger) lastVersions() *versions {
 			count[r.State]++
 		}
 		if v.Verdict == "" && (count["failed"] == 0 || count["failed"]+count["ready"] < len(v.Results)) {
-			v.Results = nil
+			v.Results, v.Tried = nil, ""
 		}
 		d.versions = v
 	}
@@ -127,14 +149,27 @@ func (d *debugger) setVersions(v *versions) error {
 
 // editVersions takes what the user typed. Results of other texts are dropped.
 func (d *debugger) editVersions(v versions) error {
-	if len(v.Texts) == 0 || len(v.Texts) > mostVersions || v.Line < 1 {
+	if v.Project {
+		v.Path, v.Line, v.Texts, v.Applied = "", 0, nil, 0
+		d.storeMu.Lock()
+		err := d.loadSnapshots()
+		for _, id := range v.Trees {
+			if err == nil && d.snapshotOf(id) == nil {
+				err = errors.New("there is no such version")
+			}
+		}
+		d.storeMu.Unlock()
+		if err != nil {
+			return err
+		}
+	} else if v.Trees = nil; len(v.Texts) == 0 || len(v.Texts) > mostVersions || v.Line < 1 {
 		return fmt.Errorf("there must be 2 to %d versions", mostVersions)
 	}
 	old := d.lastVersions()
 	d.mu.Lock()
 	busy := d.build != nil
 	d.mu.Unlock()
-	if old != nil && old.Path == v.Path && old.Line == v.Line && slices.Equal(old.Texts, v.Texts) {
+	if old != nil && old.same(&v) {
 		old.Open, old.Runs = v.Open, v.Runs
 		if busy { // the run saves it with the results
 			d.mu.Lock()
@@ -147,14 +182,14 @@ func (d *debugger) editVersions(v versions) error {
 	if busy {
 		return errBusy
 	}
-	if old != nil && old.Path == v.Path && old.Line == v.Line && len(v.Texts) > old.Applied && old.Texts[0] == v.Texts[0] && old.Texts[old.Applied] == v.Texts[old.Applied] {
+	if old != nil && !old.Project && !v.Project && old.Path == v.Path && old.Line == v.Line && len(v.Texts) > old.Applied && old.Texts[0] == v.Texts[0] && old.Texts[old.Applied] == v.Texts[old.Applied] {
 		v.Applied = old.Applied
 	} else {
 		v.Applied = 0
 	}
-	v.Results, v.Verdict, v.Fastest, v.Backup = nil, "", nil, ""
+	v.Results, v.Verdict, v.Fastest, v.Backup, v.Tried = nil, "", nil, "", ""
 	// What was typed but never tried would be lost with other lines.
-	if old != nil && old.Backup == "" && (old.Path != v.Path || old.Texts[0] != v.Texts[0]) &&
+	if old != nil && !old.Project && old.Backup == "" && (v.Project || old.Path != v.Path || old.Texts[0] != v.Texts[0]) &&
 		slices.ContainsFunc(old.Texts, func(text string) bool { return text != old.Texts[0] }) {
 		if _, err := d.backup(old); err != nil {
 			return err
@@ -210,7 +245,7 @@ func (v *versions) locate(file string) (line, which int, err error) {
 		}
 	}
 	if found == 0 || strings.TrimSpace(v.Texts[v.Applied]) == "" {
-		return 0, 0, errors.New("the selected lines were changed in the file. Select them again")
+		return 0, 0, errors.New("the selected lines were changed in the file. Select them again. To write versions in your own editor, use \"Keep as version\"")
 	}
 	return found, v.Applied, nil
 }
@@ -241,13 +276,17 @@ func (d *debugger) backup(v *versions) (string, error) {
 		path = filepath.Join(folder, time.Now().Format("2006-01-02 15.04.05.000")+".txt")
 	}
 	var text strings.Builder
-	fmt.Fprintf(&text, "Versions of %s, from line %d\n", filepath.Join(d.folder, v.Path), v.Line)
+	about, codes, err := d.codeOf(v)
+	if err != nil {
+		return "", err
+	}
+	fmt.Fprintf(&text, "Versions of %s\n", about)
 	if v.Verdict != "" {
 		fmt.Fprintf(&text, "%s\n", v.Verdict)
 	}
-	for i, code := range v.Texts {
+	for i, code := range codes {
 		name := ""
-		if i == 0 {
+		if i == 0 && !v.Project {
 			name = " (the code that was in the file)"
 		}
 		fmt.Fprintf(&text, "\n===== Version %d%s =====\n", i+1, name)
@@ -270,9 +309,53 @@ func (d *debugger) backup(v *versions) (string, error) {
 	return path, nil
 }
 
+// codeOf returns the code of each version. Of the whole project that is only the
+// files that are not the same in all versions.
+func (d *debugger) codeOf(v *versions) (about string, codes []string, err error) {
+	if !v.Project {
+		return fmt.Sprintf("%s, from line %d", filepath.Join(d.folder, v.Path), v.Line), v.Texts, nil
+	}
+	d.storeMu.Lock()
+	defer d.storeMu.Unlock()
+	var all []*snapshot
+	changed := map[string]bool{}
+	for _, id := range v.all() {
+		s := d.snapshotOf(id)
+		if s == nil {
+			return "", nil, errors.New("there is no such version")
+		}
+		all = append(all, s)
+		for path := range union(all[0].Files, s.Files) {
+			changed[path] = changed[path] || all[0].Files[path] != s.Files[path]
+		}
+	}
+	for _, s := range all {
+		var text strings.Builder
+		fmt.Fprintf(&text, "(%s, %s)\n", strings.TrimSpace(s.Kind+" "+s.Commit), s.When.Format("2006-01-02 15:04:05"))
+		for _, path := range slices.Sorted(maps.Keys(changed)) {
+			if !changed[path] {
+				continue
+			}
+			if _, ok := s.Files[path]; !ok {
+				fmt.Fprintf(&text, "\n--- %s is not there ---\n", path)
+				continue
+			}
+			data, err := d.contentOf(s, path)
+			if err != nil {
+				return "", nil, err
+			}
+			fmt.Fprintf(&text, "\n--- %s ---\n%s", path, data)
+		}
+		codes = append(codes, text.String())
+	}
+	return d.folder + ". Files that are the same in all of them are left out", codes, nil
+}
+
 // useVersion puts a version into the user's file. The file is replaced in one
 // step, so that there is always a complete one.
 func (d *debugger) useVersion(root *os.Root, which int) error {
+	d.writing.Lock() // agd must not end in the middle
+	defer d.writing.Unlock()
 	d.mu.Lock()
 	busy := d.build != nil || d.session != nil
 	d.mu.Unlock()
@@ -280,6 +363,18 @@ func (d *debugger) useVersion(root *os.Root, which int) error {
 		return errBusy
 	}
 	v := d.lastVersions()
+	if v != nil && v.Project && which >= 0 && which < len(v.all()) {
+		left, err := d.useSnapshot(context.Background(), v.all()[which])
+		if err != nil {
+			return err
+		}
+		message := fmt.Sprintf("Version %d is in your files now. Your code from before is kept", which+1)
+		if len(left) > 0 {
+			message += fmt.Sprintf(". Not in that version, and left as they are: %s", strings.Join(left, ", "))
+		}
+		d.update(func(st *debugState) { st.Message = message })
+		return d.setVersions(v)
+	}
 	if v == nil || which < 0 || which >= len(v.Texts) {
 		return errors.New("there is no such version")
 	}
@@ -315,48 +410,97 @@ func (d *debugger) useVersion(root *os.Root, which int) error {
 // replaceFile writes a new file next to the old one, and then gives it the name
 // of the old one, which the kernel does at once. old is what should be in it.
 func replaceFile(root *os.Root, path string, old, now []byte) error {
-	real, err := filepath.EvalSymlinks(filepath.Join(root.Name(), path))
+	s, err := stageFile(root, path, old, true, now)
 	if err != nil {
 		return err
 	}
-	folder, err := filepath.EvalSymlinks(root.Name())
+	defer s.drop()
+	if err := s.check(); err != nil {
+		return err
+	}
+	return s.finish()
+}
+
+// stagedFile is a new file that is ready to take the place of another one.
+type stagedFile struct {
+	root        *os.Root
+	path, fresh string
+	existed     bool
+	old, now    []byte
+}
+
+// freshName is always the same, so that a crash can't leave more than one
+// behind.
+func freshName(path string) string {
+	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".agd-new")
+}
+
+func stageFile(root *os.Root, path string, old []byte, exists bool, now []byte) (*stagedFile, error) {
+	mode := os.FileMode(0o644)
+	if exists {
+		real, err := filepath.EvalSymlinks(filepath.Join(root.Name(), path))
+		if err != nil {
+			return nil, err
+		}
+		folder, err := filepath.EvalSymlinks(root.Name())
+		if err != nil {
+			return nil, err
+		}
+		if path, err = filepath.Rel(folder, real); err != nil || !filepath.IsLocal(path) {
+			return nil, errors.New("it is outside of the folder")
+		}
+		info, err := root.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		mode = info.Mode().Perm()
+	} else if err := root.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	s := &stagedFile{root, path, freshName(path), exists, old, now}
+	if err := root.Remove(s.fresh); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	file, err := root.OpenFile(s.fresh, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if path, err = filepath.Rel(folder, real); err != nil || !filepath.IsLocal(path) {
-		return errors.New("it is outside of the folder")
-	}
-	info, err := root.Stat(path)
-	if err != nil {
-		return err
-	}
-	// Always the same name, so that a crash can't leave more than one behind.
-	fresh := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".agd-new")
-	if err := root.Remove(fresh); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	file, err := root.OpenFile(fresh, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
-	if err != nil {
-		return err
-	}
-	defer root.Remove(fresh) // it is gone if everything went well
 	_, err = file.Write(now)
-	err = errors.Join(err, file.Chmod(info.Mode().Perm()), file.Sync()) // on the disk before it gets the name
+	if exists {
+		err = errors.Join(err, file.Chmod(mode))
+	}
+	err = errors.Join(err, file.Sync()) // on the disk before it gets the name
 	if err = errors.Join(err, file.Close()); err != nil {
+		s.drop()
+		return nil, err
+	}
+	return s, nil
+}
+
+// check reports whether the old file is still what it was.
+func (s *stagedFile) check() error {
+	data, err := s.root.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) && !s.existed {
+		return nil
+	}
+	if err != nil || !s.existed || !bytes.Equal(data, s.old) {
+		return errors.Join(fmt.Errorf("another program has just changed %s", s.path), err)
+	}
+	return nil
+}
+
+func (s *stagedFile) finish() error {
+	if err := s.root.Rename(s.fresh, s.path); err != nil {
 		return err
 	}
-	if data, err := readFile(root, path); err != nil || !bytes.Equal(data, old) {
-		return errors.Join(errors.New("another program has just changed it"), err)
-	}
-	if err := root.Rename(fresh, path); err != nil {
-		return err
-	}
-	if folder, err := root.Open(filepath.Dir(path)); err == nil {
+	if folder, err := s.root.Open(filepath.Dir(s.path)); err == nil {
 		folder.Sync()
 		folder.Close()
 	}
 	return nil
 }
+
+func (s *stagedFile) drop() { s.root.Remove(s.fresh) } // it is gone if everything went well
 
 // tryVersions compiles all versions, and runs them if there are no errors. It
 // returns once that is under way.
@@ -364,7 +508,7 @@ func (d *debugger) tryVersions(root *os.Root, v versions, t *target, arguments [
 	if t == nil {
 		return errors.New("trying versions needs a cargo project, as agd has to build them")
 	}
-	if len(v.Texts) < 2 || len(v.Texts) > mostVersions {
+	if !v.Project && (len(v.Texts) < 2 || len(v.Texts) > mostVersions) {
 		return fmt.Errorf("there must be 2 to %d versions", mostVersions)
 	}
 	if v.Runs < leastRuns || v.Runs > mostRuns {
@@ -381,20 +525,18 @@ func (d *debugger) tryVersions(root *os.Root, v versions, t *target, arguments [
 		return err
 	}
 	current := d.lastVersions()
-	data, err := readFile(root, v.Path)
+	var put []func(*sandbox) error
+	var err error
+	if v.Project {
+		put, err = d.prepareTrees(current)
+	} else {
+		put, err = d.prepareLines(root, current)
+	}
 	if err != nil {
 		return err
 	}
-	line, old, err := current.locate(string(data))
-	if err != nil {
-		return err
-	}
-	files := make([][]byte, len(v.Texts))
-	for i := range v.Texts {
-		files[i] = []byte(current.with(string(data), line, old, i))
-	}
-	current.Line, current.Applied, current.Open = line, old, true
-	current.Results, current.Verdict, current.Fastest, current.Backup = make([]versionResult, len(v.Texts)), "", nil, ""
+	current.Open = true
+	current.Results, current.Verdict, current.Fastest, current.Backup = make([]versionResult, len(put)), "", nil, ""
 
 	before := d.snapshot()
 	ctx, b, err := d.beginBuild("Copying the project", languageRust)
@@ -424,15 +566,15 @@ func (d *debugger) tryVersions(root *os.Root, v versions, t *target, arguments [
 	}
 	d.mu.Unlock()
 	go func() {
-		message, err := d.measureVersions(ctx, current, files, *t, arguments, input)
+		message, err := d.measureVersions(ctx, current, put, *t, arguments, input)
 		if ctx.Err() != nil {
 			message = "Stopped. Your files were not changed"
 			if slices.ContainsFunc(current.Results, func(r versionResult) bool { return r.State != "failed" }) {
-				current.Results = nil
+				current.Results, current.Tried = nil, ""
 			}
 		} else if err != nil {
 			message = "Could not try the versions: " + err.Error()
-			current.Results = nil
+			current.Results, current.Tried = nil, ""
 		}
 		d.mu.Lock()
 		current.Open = d.versions.Open
@@ -450,13 +592,80 @@ func (d *debugger) tryVersions(root *os.Root, v versions, t *target, arguments [
 	return nil
 }
 
+// prepareLines returns for each version how to put it into the sandbox.
+func (d *debugger) prepareLines(root *os.Root, v *versions) ([]func(*sandbox) error, error) {
+	data, err := readFile(root, v.Path)
+	if err != nil {
+		return nil, err
+	}
+	line, old, err := v.locate(string(data))
+	if err != nil {
+		return nil, err
+	}
+	var put []func(*sandbox) error
+	for i := range v.Texts {
+		file := []byte(v.with(string(data), line, old, i))
+		put = append(put, func(box *sandbox) error { return box.write(filepath.Join(d.folder, v.Path), file) })
+	}
+	v.Line, v.Applied = line, old
+	return put, nil
+}
+
+// prepareTrees also takes a snapshot of the files, which are the last version
+// if they are not the same as another one. So the user can go on editing.
+func (d *debugger) prepareTrees(v *versions) ([]func(*sandbox) error, error) {
+	d.storeMu.Lock()
+	defer d.storeMu.Unlock()
+	disk, err := d.scan(context.Background(), false)
+	if err != nil {
+		return nil, err
+	}
+	var all []*snapshot
+	same := 0
+	for i, id := range v.Trees {
+		s := d.snapshotOf(id)
+		if s == nil {
+			return nil, errors.New("there is no such version")
+		}
+		for j, o := range all {
+			if o.same(s) {
+				return nil, fmt.Errorf("versions %d and %d are the same", j+1, i+1)
+			}
+		}
+		if s.same(disk) {
+			same = i + 1
+		}
+		all = append(all, s)
+	}
+	if v.Tried = ""; same == 0 {
+		if disk, err = d.storeSnapshot(disk, snapshotTried); err != nil {
+			return nil, fmt.Errorf("could not save the versions: %w", err)
+		}
+		v.Tried, all = disk.ID, append(all, disk)
+	}
+	switch {
+	case len(all) > mostVersions:
+		return nil, fmt.Errorf("there can be at most %d versions. Remove one first", mostVersions)
+	case len(all) < 2 && same > 0:
+		return nil, errors.New("your files are the same as version 1. Change them in your editor and save")
+	case len(all) < 2:
+		return nil, errors.New("there is nothing to compare your files with. Add another version")
+	}
+	var put []func(*sandbox) error
+	for _, s := range all {
+		put = append(put, func(box *sandbox) error { return box.apply(s, d.stored) })
+	}
+	return put, nil
+}
+
 // typedKey tells for which program the user typed something.
 func typedKey(t *target, arguments []string) string {
 	return fmt.Sprintf("%s %s %s %s %q", t.Package, t.Kind, t.Name, t.Test, arguments)
 }
 
-// measureVersions builds the files and runs the programs. Results go into v.
-func (d *debugger) measureVersions(ctx context.Context, v *versions, files [][]byte, t target, arguments []string, input string) (string, error) {
+// measureVersions builds the versions and runs the programs. put changes the copy
+// of the project into one of them. Results go into v.
+func (d *debugger) measureVersions(ctx context.Context, v *versions, put []func(*sandbox) error, t target, arguments []string, input string) (string, error) {
 	box, err := newSandbox(d.folder)
 	if err != nil {
 		return "", err
@@ -465,30 +674,46 @@ func (d *debugger) measureVersions(ctx context.Context, v *versions, files [][]b
 	if err := box.sync(ctx); err != nil {
 		return "", err
 	}
-	if t, err = box.target(t); err != nil {
-		return "", err
-	}
+	inCopy, targetErr := box.target(t)
 	show := func() error {
 		d.mu.Lock()
 		v.Open = d.versions.Open
 		d.mu.Unlock()
 		return d.setVersions(v)
 	}
-	programs := make([]string, len(files))
+	programs := make([]string, len(put))
 	home, failed := "", 0
-	for i, file := range files {
+	for i := range put {
 		d.update(func(st *debugState) {
-			st.Message = fmt.Sprintf("Compiling version %d of %d. Your files stay as they are", i+1, len(files))
+			st.Message = fmt.Sprintf("Compiling version %d of %d. Your files stay as they are", i+1, len(put))
 		})
 		v.Results[i].State = "building"
 		if err := show(); err != nil {
 			return "", err
 		}
-		if err := box.write(filepath.Join(d.folder, v.Path), file); err != nil {
+		if err := put[i](box); err != nil {
 			return "", err
 		}
+		use, err := inCopy, targetErr
+		if v.Project {
+			// It can be another one, as Cargo.toml is part of the version. If
+			// that is broken, cargo will say why.
+			if own, ownErr := box.target(t); ownErr == nil {
+				use, err = own, nil
+			} else if err != nil {
+				err = ownErr
+			}
+		}
+		if err != nil {
+			if !v.Project {
+				return "", err
+			}
+			v.Results[i].State, v.Results[i].Errors = "failed", err.Error()
+			failed++
+			continue
+		}
 		var printed strings.Builder
-		program, in, err := cargoBuild(ctx, box.folder, t, func(text string) { printed.WriteString(text) }, append([]string{"--target-dir=" + box.builds}, cargoProfile...)...)
+		program, in, err := cargoBuild(ctx, box.folder, use, func(text string) { printed.WriteString(text) }, append([]string{"--target-dir=" + box.builds}, cargoProfile...)...)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -519,7 +744,7 @@ func (d *debugger) measureVersions(ctx context.Context, v *versions, files [][]b
 		hash   [sha256.Size]byte
 		status syscall.WaitStatus
 	}
-	outputs := make([]map[output]bool, len(files))
+	outputs := make([]map[output]bool, len(put))
 	run := func(i int) (versionRun, error) {
 		one, hash, status, err := runVersion(ctx, how, programs[i], input)
 		if err == nil {
@@ -533,8 +758,8 @@ func (d *debugger) measureVersions(ctx context.Context, v *versions, files [][]b
 	// The first runs are slower, as the files are not in memory yet. They also
 	// tell how long it will take.
 	round := 0.0
-	for i := range files {
-		d.update(func(st *debugState) { st.Message = fmt.Sprintf("Warming up with version %d of %d", i+1, len(files)) })
+	for i := range put {
+		d.update(func(st *debugState) { st.Message = fmt.Sprintf("Warming up with version %d of %d", i+1, len(put)) })
 		one, err := run(i)
 		if err != nil {
 			return "", err
@@ -543,10 +768,10 @@ func (d *debugger) measureVersions(ctx context.Context, v *versions, files [][]b
 	}
 	shown := time.Time{}
 	for r := range v.Runs {
-		for turn := range files {
+		for turn := range put {
 			// In turns, as the computer doesn't stay equally fast, and not
 			// always after the same one.
-			i := (r + turn) % len(files)
+			i := (r + turn) % len(put)
 			one, err := run(i)
 			if err != nil {
 				return "", err
@@ -698,7 +923,7 @@ func judge(results []versionResult) (fastest []int, verdict string) {
 			for _, r := range results[1:] {
 				second = min(second, r.WallMs)
 			}
-			return fastest, fmt.Sprintf("Version 1, your code, is the fastest: %s. The next one takes %s more", ms(0), percent(second/results[0].WallMs-1))
+			return fastest, fmt.Sprintf("Version 1 is still the fastest: %s. The next one takes %s more", ms(0), percent(second/results[0].WallMs-1))
 		}
 		return fastest, fmt.Sprintf("Version %d is the fastest: %s%s", best+1, ms(best), compared)
 	}

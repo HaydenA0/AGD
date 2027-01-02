@@ -97,8 +97,11 @@ type debugger struct {
 	profiles int          // how many there were
 	versions *versions    // what was tried last, see lastVersions
 	tried    int          // goes up when versions changes
-	typed    string       // what the user typed while the last program was profiled
-	typedFor string       // which program that was, see typedKey
+	writing  sync.Mutex   // held while the user's files are changed
+	storeMu  sync.Mutex   // never taken while mu is held
+	store    codeStore
+	typed    string // what the user typed while the last program was profiled
+	typedFor string // which program that was, see typedKey
 	watchers map[chan struct{}]bool
 }
 

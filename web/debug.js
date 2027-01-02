@@ -85,6 +85,8 @@ async function startDebugUI(editor) {
   const versions = createVersions(editor, jump, {
     modelPath,
     canTry: () => state.status === "idle" && Boolean(selectedTarget()),
+    hasProject: () => Boolean(selectedTarget()),
+    showError: (text) => { statusText.textContent = statusText.title = text; },
     getProgram: () => ({ target: selectedTarget(), arguments: argumentsInput.value }),
     getShare(path, first, last) {
       if (!profiles || shownProfile?.path !== path || shownProfile.changed) return null;
@@ -524,6 +526,7 @@ async function startDebugUI(editor) {
     const noArguments = Boolean(selectedTarget()?.test); // tests don't get any
     argumentsInput.hidden = noArguments || !argumentsInput.value && document.activeElement !== argumentsInput;
     addArguments.hidden = noArguments || !argumentsInput.hidden || state.status !== "idle";
+    versions.show();
   }
   // The project can have changed while another window was in use.
   window.addEventListener("focus", () => {

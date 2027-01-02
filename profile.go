@@ -150,9 +150,11 @@ func (d *debugger) startProfile(program string, t *target, arguments []string, b
 		var err error
 		message, short := "", false
 		if t != nil {
+			code := d.beforeBuild(ctx)
 			if program, home, err = cargoBuild(ctx, d.folder, *t, d.print, cargoProfile...); err != nil {
 				message = buildFailure(err)
 			} else {
+				d.remember(code, snapshotProfile)
 				how = t.launch(d.folder, home, arguments)
 				d.update(func(st *debugState) { st.Message = "Profiling " + t.Label })
 			}

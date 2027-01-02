@@ -272,8 +272,12 @@ func (d *debugger) buildAndStart(t target, breakpoints map[string][]int, argumen
 	}
 	go func() {
 		defer close(b.done)
+		code := d.beforeBuild(ctx)
 		program, home, err := cargoBuild(ctx, d.folder, t, d.print)
 		message := ""
+		if err == nil {
+			d.remember(code, snapshotRun)
+		}
 		if err != nil {
 			message = buildFailure(err)
 		} else if ctx.Err() == nil {

@@ -105,7 +105,29 @@ func newHandler(root *os.Root, dbg *debugger, folder, addr string) http.Handler 
 		reply(w, comparison, err)
 	})
 	mux.HandleFunc("GET /api/versions", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, dbg.lastVersions(), nil)
+		view, err := dbg.viewVersions(r.Context())
+		reply(w, view, err)
+	})
+	mux.HandleFunc("GET /api/versions/diff", func(w http.ResponseWriter, r *http.Request) {
+		before, after, err := dbg.diffVersions(r.Context(), r.URL.Query().Get("version"), r.URL.Query().Get("path"))
+		reply(w, map[string]string{"before": before, "after": after}, err)
+	})
+	mux.HandleFunc("POST /api/versions/open", func(w http.ResponseWriter, r *http.Request) {
+		if err := dbg.openProject(r.Context()); err != nil {
+			fail(w, err)
+		}
+	})
+	mux.HandleFunc("POST /api/versions/add", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Version string `json:"version"`
+		}
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		if err == nil {
+			err = dbg.addVersion(r.Context(), body.Version)
+		}
+		if err != nil {
+			fail(w, err)
+		}
 	})
 	mux.HandleFunc("PUT /api/versions", func(w http.ResponseWriter, r *http.Request) {
 		var body versions

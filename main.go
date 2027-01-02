@@ -59,6 +59,10 @@ func start(args []string) error {
 	if err != nil {
 		return err
 	}
+	if message := dbg.finishUse(); message != "" {
+		fmt.Fprintln(os.Stderr, "agd:", message)
+		dbg.update(func(st *debugState) { st.Message = message })
+	}
 	if _, err := exec.LookPath("codelldb"); err != nil {
 		fmt.Fprintln(os.Stderr, "agd: codelldb is not on the PATH, so programs can't be debugged")
 	}
@@ -94,6 +98,7 @@ func start(args []string) error {
 		err = nil
 	}
 	dbg.stop()
+	dbg.writing.Lock() // for good, so that no change of the files is cut off
 	dbg.navigator.stop()
 	return err
 }

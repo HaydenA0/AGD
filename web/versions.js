@@ -1,11 +1,13 @@
 "use strict";
 
-// Trying versions of the selected lines, to see which one is the fastest. The
-// server does that in a copy of the project.
+// Trying versions of the selected lines, or of the whole project, to see which
+// one is the fastest. The server does that in a copy of the project. Versions
+// of lines are written here. Those of the project are written with the user's
+// own editor: agd keeps the older ones, and the files are the newest one.
 // canTry tells whether a program is chosen and nothing runs. getProgram returns
 // what to run. getShare returns the part of the last profile's time in some
 // lines, in percent, or null if that is unknown.
-function createVersions(editor, jump, { canTry, getProgram, getShare, modelPath }) {
+function createVersions(editor, jump, { canTry, hasProject, showError, getProgram, getShare, modelPath }) {
   const MOST = 8;
   const section = document.getElementById("versions");
   const place = document.getElementById("versions-place");
@@ -16,9 +18,13 @@ function createVersions(editor, jump, { canTry, getProgram, getShare, modelPath 
   const runsInput = document.getElementById("versions-runs");
   const tryButton = document.getElementById("versions-try");
   const menuItem = document.getElementById("menu-versions");
+  const keepButton = document.getElementById("keep-version");
+  const compareItem = document.getElementById("menu-compare");
+  const fromSelect = document.getElementById("versions-from");
+  const diffSection = document.getElementById("versions-diff");
   const marks = editor.createDecorationsCollection();
 
-  let current = null; // { path, line, texts, applied, runs, open, results, ... }
+  let current = null; // { path, line, texts, applied, runs, open, results, ... }, or { project, trees, shown, disk, ... }
   let status = "idle"; // of the server
   let running = false; // whether what runs are the versions
   let error = "";
@@ -82,6 +88,7 @@ function createVersions(editor, jump, { canTry, getProgram, getShare, modelPath 
     const text = editor.getModel().getLinesContent().slice(lines.first - 1, lines.last).join("\n");
     current = { path: modelPath(), line: lines.first, texts: [text, text], applied: 0, runs: current?.runs || 20, open: true, results: null, fastest: null, verdict: "" };
     error = "";
+    closeDiff();
     edited(0);
     position = null;
     editor.layoutContentWidget(widget);
@@ -96,12 +103,15 @@ function createVersions(editor, jump, { canTry, getProgram, getShare, modelPath 
     clearTimeout(timer);
     timer = setTimeout(save, delay);
   }
+  function wanted() {
+    const { project, trees, path, line, texts, runs, open } = current;
+    return project ? { project, trees: [...trees], runs, open } : { path, line, texts: [...texts], runs, open };
+  }
   function save(keepalive = false) {
     clearTimeout(timer);
     if (!unsaved || !current) return saving;
     unsaved = false;
-    const { path, line, texts, runs, open } = current;
-    const body = { path, line, texts: [...texts], runs, open };
+    const body = wanted();
     saving = saving.then(() => send("PUT", "/api/versions", body, keepalive)).catch((err) => { error = `Could not save the versions: ${err.message}`; show(); });
     return saving;
   }
@@ -110,9 +120,167 @@ function createVersions(editor, jump, { canTry, getProgram, getShare, modelPath 
   // Marks the lines in the source.
   function mark() {
     const model = editor.getModel();
-    if (!current?.open || !model || modelPath() !== current.path) return marks.clear();
+    if (!current?.open || current.project || !model || modelPath() !== current.path) return marks.clear();
     const last = Math.min(model.getLineCount(), current.line + current.texts[current.applied].split("\n").length - 1);
     marks.set(current.line > last ? [] : [{ range: new monaco.Range(current.line, 1, last, 1), options: { isWholeLine: true, className: "versions-lines" } }]);
+  }
+
+  const timeOf = (when) => {
+    const date = new Date(when), today = date.toDateString() === new Date().toDateString();
+    return date.toLocaleString([], today ? { hour: "2-digit", minute: "2-digit" } : { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  };
+  const nameOf = ({ kind, when, commit }) => ({
+    kept: `kept ${timeOf(when)}`, before: `replaced ${timeOf(when)}`, profile: `profiled ${timeOf(when)}`,
+    run: `run ${timeOf(when)}`, tried: `tried ${timeOf(when)}`, commit: `commit ${commit}`,
+  })[kind];
+
+  // The files that are not like in version 1.
+  function changesOf(files, version, title) {
+    const list = element("div", "card-files");
+    for (const f of files) {
+      const button = element("button", "", f.path);
+      button.type = "button";
+      button.title = "Show the changes";
+      button.append(element("span", "added", ` +${f.added}`), element("span", "removed", ` −${f.removed}`));
+      button.onclick = () => showDiff(version, f.path, title);
+      list.append(button);
+    }
+    return list;
+  }
+
+  let shownTrees = "";
+  function showTrees() {
+    const { shown, disk, sameAs, results, trees } = current;
+    const key = JSON.stringify([shown, disk, sameAs, results?.map((r) => [r.state, r.errors]), running, status]);
+    if (key === shownTrees) return;
+    shownTrees = key;
+    const list = shown.map((t, i) => {
+      const card = element("div", "card"), head = element("div", "card-head");
+      const title = `Version ${i + 1} · ${t.onDisk ? "your files" : nameOf(t)}`;
+      const label = element("span", "name", title);
+      label.title = nameOf(t);
+      head.append(label);
+      if (!running && !t.onDisk && !results) head.append(useButton(i));
+      if (!running && i < trees.length) {
+        const remove = element("button", "remove", "✕");
+        remove.type = "button";
+        remove.title = `Don't compare version ${i + 1}. It stays in the list to add`;
+        remove.onclick = () => {
+          trees.splice(i, 1);
+          error = "";
+          closeDiff();
+          edited(0);
+          save().then(() => update());
+        };
+        head.append(remove);
+      }
+      card.append(head);
+      if (i > 0) card.append(t.files.length ? changesOf(t.files, t.id, `version ${i + 1}`) : element("div", "card-note", "No changes"));
+      else card.append(element("div", "card-note", "The others are compared with this one"));
+      const failed = results?.[i]?.state === "failed";
+      card.classList.toggle("failed", failed);
+      if (failed) card.append(element("pre", "card-errors", results[i].errors));
+      return card;
+    });
+    if (disk && sameAs < 0) {
+      const card = element("div", "card disk"), head = element("div", "card-head");
+      head.append(element("span", "name", results && shown.length > trees.length ? `Your files now · changed since version ${shown.length}` : `Version ${trees.length + 1} · your files now`));
+      card.append(head, shown.length ? changesOf(disk.files, "", "your files") : element("div", "card-note", "As they are on the disk"));
+      list.push(card);
+    }
+    cards.replaceChildren(...list);
+  }
+
+  // Choices for older versions, which agd has anyway.
+  let shownChoices = "";
+  function showChoices() {
+    const { choices, shown } = current;
+    const key = JSON.stringify([choices, shown.map((t) => t.kind)]);
+    if (key === shownChoices || document.activeElement === fromSelect) return;
+    shownChoices = key;
+    fromSelect.replaceChildren(new Option("+ older version", ""));
+    if (!shown.some((t) => t.kind === "commit")) fromSelect.append(new Option("The last commit", "commit"));
+    for (const c of choices) {
+      const name = nameOf(c);
+      fromSelect.append(new Option(name[0].toUpperCase() + name.slice(1), c.id));
+    }
+  }
+  async function add(version) {
+    error = "";
+    try {
+      await save();
+      await send("POST", "/api/versions/add", { version });
+      await update();
+    } catch (err) {
+      error = err.message;
+      if (!current?.open) showError(err.message);
+      show();
+    }
+  }
+  fromSelect.onchange = () => {
+    const version = fromSelect.value;
+    fromSelect.value = "";
+    fromSelect.blur();
+    if (version) add(version);
+  };
+  keepButton.onclick = () => add("kept");
+  compareItem.onclick = async () => {
+    document.getElementById("menu").hidePopover();
+    error = "";
+    try {
+      await save();
+      await send("POST", "/api/versions/open", {});
+      await update();
+    } catch (err) {
+      showError(err.message);
+    }
+  };
+
+  // The changes of a version take the place of the code.
+  let diff = null; // { version, path, title, editor }
+  async function showDiff(version, path, title) {
+    try {
+      const { before, after } = await request(`/api/versions/diff?version=${encodeURIComponent(version)}&path=${encodeURIComponent(path)}`);
+      const box = diffSection.querySelector(".diff");
+      diffSection.hidden = false;
+      diff ??= { editor: monaco.editor.createDiffEditor(box, { theme: "vs-dark", readOnly: true, automaticLayout: true, minimap: { enabled: false }, scrollBeyondLastLine: false, hideUnchangedRegions: { enabled: true } }) };
+      Object.assign(diff, { version, path, title });
+      diffSection.querySelector(".bar span").textContent = `${path}: version 1 → ${title}`;
+      const old = diff.editor.getModel();
+      if (old?.original.getValue() === before && old.modified.getValue() === after && diff.shown === path) return;
+      diff.shown = path;
+      const language = path.endsWith(".rs") ? "rust" : path.endsWith(".toml") || path.endsWith(".lock") ? "ini" : "cpp";
+      diff.editor.setModel({ original: monaco.editor.createModel(before, language), modified: monaco.editor.createModel(after, language) });
+      old?.original.dispose();
+      old?.modified.dispose();
+    } catch (err) {
+      error = err.message;
+      show();
+    }
+  }
+  function closeDiff() {
+    diffSection.hidden = true;
+    if (!diff) return;
+    const old = diff.editor.getModel();
+    diff.editor.dispose();
+    old?.original.dispose();
+    old?.modified.dispose();
+    diff = null;
+  }
+  diffSection.querySelector("button").onclick = closeDiff;
+  window.addEventListener("hashchange", closeDiff);
+  // What was saved by another editor since. Not while programs are measured.
+  setInterval(() => {
+    if (current?.open && current.project && status === "idle" && !document.hidden) update();
+  }, 1000);
+
+  function useButton(i) {
+    const button = element("button", "use", "Use this version");
+    button.type = "button";
+    button.disabled = status !== "idle";
+    button.title = current.project ? `Puts version ${i + 1} into your files. agd keeps the code that is in them now` : `Puts version ${i + 1} into ${current.path}. agd keeps a copy of the file as it is now`;
+    button.onclick = () => use(i);
+    return button;
   }
 
   function showCards(rebuild) {
@@ -225,15 +393,8 @@ function createVersions(editor, jump, { canTry, getProgram, getShare, modelPath 
       const cpu = measured[i].length ? time(median(r.runs.map((run) => run.cpuMs))) : "";
       let action = element("span", "");
       if (!running && r.state === "ready") {
-        if (current.applied === i) {
-          action = element("span", "used", "in your file");
-        } else {
-          action = element("button", "use", "Use this version");
-          action.type = "button";
-          action.disabled = status !== "idle";
-          action.title = `Puts version ${i + 1} into ${current.path}. agd keeps a copy of the file as it is now`;
-          action.onclick = () => use(i);
-        }
+        if (current.project ? current.shown[i]?.onDisk : current.applied === i) action = element("span", "used", current.project ? "in your files" : "in your file");
+        else action = useButton(i);
       }
       rows.push(name, strip, element("span", "number", medians[i] === null ? "" : time(medians[i])), element("span", "number cpu", cpu),
         element("span", "number", change === null ? "" : `${change > 0 ? "+" : change < 0 ? "−" : ""}${Math.abs(change).toFixed(1)}%`), action);
@@ -244,25 +405,44 @@ function createVersions(editor, jump, { canTry, getProgram, getShare, modelPath 
 
   function show(rebuild = false) {
     section.hidden = !current?.open;
-    menuItem.hidden = !current || current.open;
+    menuItem.hidden = !current || current.open || current.project;
+    compareItem.hidden = !hasProject() || current?.open && current.project;
+    keepButton.hidden = !canTry();
     mark();
-    if (!current?.open) return;
-    const lines = current.texts[current.applied].split("\n").length;
-    place.textContent = `${current.path}:${current.line}${lines > 1 ? `–${current.line + lines - 1}` : ""}`;
+    if (!current?.open) return closeDiff();
+    place.hidden = current.project;
+    if (!current.project) {
+      const lines = current.texts[current.applied].split("\n").length;
+      place.textContent = `${current.path}:${current.line}${lines > 1 ? `–${current.line + lines - 1}` : ""}`;
+    }
     message.className = error ? "error" : current.verdict && !running ? "verdict" : "";
     message.textContent = error || (running ? runningMessage : current.verdict) || hintText();
-    showCards(rebuild);
+    if (wasProject !== current.project) { // the cards are of the other kind
+      cards.replaceChildren();
+      wasProject = current.project;
+      shownTrees = "";
+    }
+    if (current.project) showTrees(), showChoices();
+    else showCards(rebuild);
     showPlot();
-    addButton.hidden = running || current.texts.length >= MOST;
+    addButton.hidden = current.project || running || current.texts.length >= MOST;
+    fromSelect.hidden = !current.project || running || current.trees.length >= MOST;
     runsInput.disabled = running;
     if (document.activeElement !== runsInput) runsInput.value = current.runs;
     tryButton.hidden = running;
-    tryButton.disabled = status !== "idle" || !canTry();
+    tryButton.disabled = status !== "idle" || !canTry() || current.project && current.trees.length + (current.sameAs < 0) < 2;
   }
+  let wasProject;
   let runningMessage = "";
 
   function hintText() {
     if (current.results?.some((r) => r.state === "failed")) return "Fix the versions with errors. Nothing was run, and your files were not changed.";
+    if (current.project) {
+      const { trees, sameAs, results } = current;
+      if (!trees.length) return "Click “Keep as version”, and then edit the files in your own editor.";
+      if (sameAs >= 0) return trees.length < 2 ? "Now edit the files in your own editor and save. The changes will show up here." : `Your files are the same as version ${sameAs + 1}.`;
+      return results ? "Your files have changed since. Compile and run again to compare them." : "Compile and run compares these versions. Your files stay as they are.";
+    }
     const lines = current.texts[0].split("\n").length;
     const share = getShare(current.path, current.line, current.line + lines - 1);
     if (share !== null && share < 5) return `These lines took ${share < 1 ? "less than 1" : `about ${Math.round(share)}`}% of the time in the last profile. Other versions only help if they change how the rest runs.`;
@@ -301,9 +481,8 @@ function createVersions(editor, jump, { canTry, getProgram, getShare, modelPath 
     tryButton.disabled = true;
     error = "";
     await save();
-    const { path, line, texts, runs, open } = current;
     try {
-      await send("POST", "/api/versions/try", { path, line, texts, runs, open, ...getProgram() });
+      await send("POST", "/api/versions/try", { ...wanted(), ...getProgram() });
     } catch (err) {
       error = err.message;
       show();
@@ -314,32 +493,43 @@ function createVersions(editor, jump, { canTry, getProgram, getShare, modelPath 
     await save();
     try {
       await send("POST", "/api/versions/use", { version });
-      jump({ path: current.path, line: current.line });
+      if (current.project) await update();
+      else jump({ path: current.path, line: current.line });
     } catch (err) {
       error = err.message;
       show();
     }
   }
 
+  async function update() {
+    const id = ++latest;
+    const next = await request("/api/versions").catch((err) => {
+      if (current?.project && current.open) error = err.message, show();
+      return null;
+    });
+    // What is being typed is newer.
+    if (id !== latest || unsaved || !next) return;
+    const sameTexts = current && !current.project && !next.project && next.path === current.path && next.texts.length === current.texts.length && next.texts.every((text, i) => text === current.texts[i]);
+    if (!next.project && !sameTexts && document.activeElement?.closest("#versions-cards")) return;
+    next.texts ??= [];
+    next.trees ??= [];
+    current = next;
+    show(!sameTexts);
+    if (diff && current.project) showDiff(diff.version, diff.path, diff.title);
+  }
+
   return {
-    // Call when the server has other versions or results.
-    async update() {
-      const id = ++latest;
-      const next = await request("/api/versions").catch(() => null);
-      // What is being typed is newer.
-      if (id !== latest || unsaved || !next) return;
-      const sameTexts = current && next.path === current.path && next.texts.length === current.texts.length && next.texts.every((text, i) => text === current.texts[i]);
-      if (!sameTexts && document.activeElement?.closest("#versions-cards")) return;
-      current = next;
-      show(!sameTexts);
-    },
+    update, // call when the server has other versions or results
     // Call with every state of the debugger.
     setState(next) {
+      const changed = status !== next.status;
       status = next.status;
       running = status !== "idle" && next.tryingVersions === true;
       runningMessage = next.message;
       offer();
       show();
+      if (changed && status === "idle" && current?.project && current.open) update();
     },
+    show, // call when another program was chosen
   };
 }

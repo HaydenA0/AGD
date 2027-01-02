@@ -177,7 +177,7 @@ func (s *sandbox) sync(ctx context.Context) error {
 			to := filepath.Join(s.files, path)
 			switch {
 			case entry.IsDir():
-				if path != folder && (path == skip || slices.Contains([]string{".git", "node_modules"}, entry.Name()) || isCache(path)) {
+				if path != folder && isSkipped(path, skip) {
 					return fs.SkipDir
 				}
 				want(to)
@@ -235,6 +235,11 @@ func (s *sandbox) sync(ctx context.Context) error {
 	})
 }
 
+// isSkipped reports whether a folder has nothing that belongs to a project.
+func isSkipped(path, targets string) bool {
+	return path == targets || slices.Contains([]string{".git", "node_modules"}, filepath.Base(path)) || isCache(path)
+}
+
 // isCache reports whether a folder has the mark that cargo and others put into
 // those that can be made again.
 func isCache(folder string) bool {
@@ -271,6 +276,56 @@ func (s *sandbox) write(path string, data []byte) error {
 		return errors.New("the file is not part of the cargo project")
 	}
 	return writeIfChanged(to, data, 0o600)
+}
+
+// apply changes the code in the copy to that of the snapshot.
+func (s *sandbox) apply(code *snapshot, stored func(hash string) ([]byte, error)) error {
+	// A link in the copy can lead to the user's files. The root refuses these.
+	root, err := os.OpenRoot(s.files)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	inside := func(path string) string { return strings.TrimPrefix(path, "/") }
+	for _, folder := range code.Folders {
+		err := filepath.WalkDir(filepath.Join(s.files, folder), func(path string, entry fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil || !entry.Type().IsRegular() || !isCode(path) || entry.Name() == "Cargo.lock" {
+				return err
+			}
+			name := strings.TrimPrefix(path, s.files)
+			if _, ok := code.Files[name]; ok {
+				return nil
+			}
+			return root.Remove(inside(name))
+		})
+		if err != nil {
+			return err
+		}
+	}
+	for path, hash := range code.Files {
+		data, err := stored(hash)
+		if err != nil {
+			return err
+		}
+		name := inside(path)
+		if info, err := root.Lstat(name); err == nil {
+			if now, err := root.ReadFile(name); err == nil && info.Mode().IsRegular() && bytes.Equal(now, data) {
+				continue // with its old time
+			}
+			if err := root.RemoveAll(name); err != nil {
+				return err
+			}
+		} else if err := root.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			return err
+		}
+		if err := root.WriteFile(name, data, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // keep puts a program aside, as the next build replaces it.
