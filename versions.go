@@ -548,7 +548,7 @@ func (d *debugger) tryVersions(root *os.Root, v versions, t *target, arguments [
 	current.Results, current.Verdict, current.Fastest, current.Backup = make([]versionResult, len(put)), "", nil, ""
 
 	before := d.snapshot()
-	ctx, b, err := d.beginBuild("Copying the project", languageRust)
+	ctx, b, err := d.beginBuild(modeProfile, "Copying the project", languageRust)
 	if err != nil {
 		return err
 	}
@@ -560,7 +560,7 @@ func (d *debugger) tryVersions(root *os.Root, v versions, t *target, arguments [
 	finish := func(message string) {
 		d.endBuild(b)
 		d.update(func(st *debugState) {
-			*st = debugState{Status: "idle", Message: message, Output: before.Output, Language: st.Language, CanRepeat: before.CanRepeat}
+			*st = debugState{Status: "idle", Mode: modeProfile, Message: message, Output: before.Output, Language: st.Language, CanRepeat: before.CanRepeat}
 		})
 		close(b.done)
 	}

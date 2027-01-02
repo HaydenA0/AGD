@@ -4,10 +4,11 @@
 // one is the fastest. The server does that in a copy of the project. Versions
 // of lines are written here. Those of the project are written with the user's
 // own editor: agd keeps the older ones, and the files are the newest one.
+// isVisible tells whether the page is in the mode for this.
 // canTry tells whether a program is chosen and nothing runs. getProgram returns
 // what to run. getShare returns the part of the last profile's time in some
 // lines, in percent, or null if that is unknown.
-function createVersions(editor, jump, { canTry, hasProject, showError, getProgram, getShare, modelPath }) {
+function createVersions(editor, jump, { isVisible, canTry, hasProject, showError, getProgram, getShare, modelPath }) {
   const MOST = 8;
   const section = document.getElementById("versions");
   const place = document.getElementById("versions-place");
@@ -120,7 +121,7 @@ function createVersions(editor, jump, { canTry, hasProject, showError, getProgra
   // Marks the lines in the source.
   function mark() {
     const model = editor.getModel();
-    if (!current?.open || current.project || !model || modelPath() !== current.path) return marks.clear();
+    if (!current?.open || !isVisible() || current.project || !model || modelPath() !== current.path) return marks.clear();
     const last = Math.min(model.getLineCount(), current.line + current.texts[current.applied].split("\n").length - 1);
     marks.set(current.line > last ? [] : [{ range: new monaco.Range(current.line, 1, last, 1), options: { isWholeLine: true, className: "versions-lines" } }]);
   }
@@ -271,7 +272,7 @@ function createVersions(editor, jump, { canTry, hasProject, showError, getProgra
   window.addEventListener("hashchange", closeDiff);
   // What was saved by another editor since. Not while programs are measured.
   setInterval(() => {
-    if (current?.open && current.project && status === "idle" && !document.hidden) update();
+    if (!section.hidden && current.project && status === "idle" && !document.hidden) update();
   }, 1000);
 
   function useButton(i) {
@@ -423,12 +424,12 @@ function createVersions(editor, jump, { canTry, hasProject, showError, getProgra
   }
 
   function show(rebuild = false) {
-    section.hidden = !current?.open;
-    menuItem.hidden = !current || current.open || current.project;
-    compareItem.hidden = !hasProject() || current?.open && current.project;
+    section.hidden = !current?.open || !isVisible();
+    menuItem.hidden = !isVisible() || !current || current.open || current.project;
+    compareItem.hidden = !isVisible() || !hasProject() || current?.open && current.project;
     keepButton.hidden = !canTry();
     mark();
-    if (!current?.open) return closeDiff();
+    if (section.hidden) return closeDiff();
     place.hidden = current.project;
     if (!current.project) {
       const lines = current.texts[current.applied].split("\n").length;
@@ -549,6 +550,10 @@ function createVersions(editor, jump, { canTry, hasProject, showError, getProgra
       show();
       if (changed && status === "idle" && current?.project && current.open) update();
     },
-    show, // call when another program was chosen
+    // Call when another program or mode was chosen.
+    show() {
+      offer();
+      show();
+    },
   };
 }

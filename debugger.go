@@ -27,9 +27,13 @@ var (
 	errNotStopped = errors.New("the program is not stopped")
 )
 
+// The modes of the page, each with its own buttons and panels.
+const modeDebug, modeProfile = "debug", "profile"
+
 // debugState is everything the frontend shows about the debug session.
 type debugState struct {
 	Status       string `json:"status"` // idle, running or stopped
+	Mode         string `json:"mode"`   // what runs, or ran last: debug, profile, or empty
 	Message      string `json:"message"`
 	Output       string `json:"output"`
 	WaitingInput bool   `json:"waitingInput"` // the program is reading stdin
@@ -282,7 +286,7 @@ func (d *debugger) startProgram(program string, breakpoints map[string][]int, tr
 	d.mu.Unlock()
 
 	d.update(func(st *debugState) {
-		*st = debugState{Status: "running", Message: "Running", Language: cmp.Or(language, st.Language)}
+		*st = debugState{Status: "running", Mode: modeDebug, Message: "Running", Language: cmp.Or(language, st.Language)}
 	})
 	go d.watchInput(s)
 	go func() {
@@ -293,7 +297,7 @@ func (d *debugger) startProgram(program string, breakpoints map[string][]int, tr
 		d.session = nil
 		d.mu.Unlock()
 		d.update(func(st *debugState) {
-			*st = debugState{Status: "idle", Message: message, Output: st.Output, Language: st.Language}
+			*st = debugState{Status: "idle", Mode: modeDebug, Message: message, Output: st.Output, Language: st.Language}
 		})
 		close(s.done)
 	}()

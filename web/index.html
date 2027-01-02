@@ -13,12 +13,16 @@
   </nav>
   <main>
     <form id="toolbar">
+      <span id="mode" role="group" aria-label="Mode">
+        <button type="button" data-mode="debug" aria-pressed="true" title="Stop at breakpoints, step, and look at variables">Debug</button>
+        <button type="button" data-mode="profile" aria-pressed="false" title="See where the time goes, and compare versions of the code">Profile</button>
+      </span>
       <input id="program" aria-label="Program to debug" placeholder="Program to debug, e.g. target/debug/app" spellcheck="false" autocomplete="off">
       <select id="target" aria-label="Program to build and debug" title="Run and Profile build this with cargo first" hidden></select>
       <button id="add-arguments" type="button" title="Arguments for the program">+ arguments</button>
       <input id="arguments" aria-label="Arguments for the program" placeholder="Arguments" title="Arguments for the program. Use quotes around ones with spaces." spellcheck="false" autocomplete="off" hidden>
       <button id="run" class="main" title="Runs the program until it ends or comes to a breakpoint. To set one, click next to a line number.">Run</button>
-      <button id="profile" class="main" type="button" title="Shows the time of each function and hot line. The program runs again to measure branch and cache misses, and again to count its allocations, a program with threads once more to see what they do and where they wait, and a Rust program once more to count its calls.">Profile</button>
+      <button id="profile" class="main" type="button" hidden title="Shows the time of each function and hot line. The program runs again to measure branch and cache misses, and again to count its allocations, a program with threads once more to see what they do and where they wait, and a Rust program once more to count its calls.">Run profile</button>
       <button id="keep-version" type="button" hidden title="Remembers the code as it is now. Then you can edit the files in your own editor, and compare the speed with this version.">Keep as version</button>
       <span id="steps" role="group" aria-label="Go on" hidden>
         <button id="next" type="button" disabled title="Run this line and stop at the next one">Next line</button>
@@ -31,10 +35,10 @@
       <button id="more" type="button" popovertarget="menu" aria-label="More" title="History, benchmark and settings">⋯</button>
     </form>
     <div id="menu" popover>
-      <button id="menu-history" type="button" title="All saved profiles of this folder, and two of them compared">History of profiles</button>
+      <button id="menu-history" class="for-profile" type="button" title="All saved profiles of this folder, and two of them compared">History of profiles</button>
       <button id="menu-compare" type="button" hidden title="Compares the speed of your files with an older version: one that you kept, the last profile or the last commit">Compare versions of the code</button>
       <button id="menu-versions" type="button" hidden title="The versions of some lines that you tried last">Last tried lines</button>
-      <label title="Profiles of the same program, arguments and input are compared with each other. Give a name if one of these stays the same but the program does other work, or the other way round.">
+      <label class="for-profile" title="Profiles of the same program, arguments and input are compared with each other. Give a name if one of these stays the same but the program does other work, or the other way round.">
         Benchmark <input id="benchmark-name" placeholder="Name (optional)" spellcheck="false" autocomplete="off">
       </label>
       <label title="agd detects the language from the folder, and from the program when it runs">
@@ -45,7 +49,7 @@
           <option value="rust">Rust</option>
         </select>
       </label>
-      <label id="track-label" title="Records every malloc and free, to show freed memory, wrong frees and leaks. Applies to the next Run.">
+      <label id="track-label" class="for-debug" title="Records every malloc and free, to show freed memory, wrong frees and leaks. Applies to the next Run.">
         Track memory <input id="track" type="checkbox">
       </label>
     </div>

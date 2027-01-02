@@ -219,3 +219,31 @@ func TestCargoTests(t *testing.T) {
 		}
 	}
 }
+
+func TestMode(t *testing.T) {
+	dbg := cargoProject(t, "Cargo.toml", manifest("app", ""), "src/main.rs", "fn main() {}\n")
+	targets, err := cargoTargets(dbg.folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := dbg.snapshot().Mode; mode != "" {
+		t.Errorf("before anything ran: %q", mode)
+	}
+	for _, c := range []struct {
+		mode  string
+		start func() error
+	}{
+		{modeDebug, func() error { return dbg.buildAndStart(targets[0], nil) }},
+		{modeProfile, func() error { return dbg.startProfile("", &targets[0], nil, "") }},
+	} {
+		if err := c.start(); err != nil {
+			t.Fatal(err)
+		}
+		if st := dbg.snapshot(); st.Mode != c.mode || st.Status != "running" {
+			t.Errorf("running in %q: %+v", c.mode, st)
+		}
+		if st := waitFor(t, dbg, "idle"); st.Mode != c.mode {
+			t.Errorf("after running in %q it is %q", c.mode, st.Mode)
+		}
+	}
+}

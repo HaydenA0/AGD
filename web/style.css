@@ -47,8 +47,8 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #path.error { color: #f48771; }
 #editor { flex: 1; min-height: 0; }
 
-/* Controls look like text until the mouse is over them. Only Run and Profile
-   stand out, as everything begins with them. */
+/* Controls look like text until the mouse is over them. Only the button that
+   starts the program stands out, as everything begins with it. */
 [hidden] { display: none !important; }
 :is(#toolbar, #info, #threads, .history-bar, #history-result) button, #menu > button {
   flex: none;
@@ -77,6 +77,11 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 button:focus-visible { outline: 1px solid #007acc; outline-offset: -1px; }
 
 #toolbar { display: flex; flex: none; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px 4px; }
+#mode { display: flex; flex: none; margin-right: 6px; padding: 2px; border-radius: 6px; background: #2d2d30; }
+#toolbar #mode button { padding: 3px 12px; color: #9d9d9d; }
+#toolbar #mode button[aria-pressed="true"] { background: #4a4a50; color: #ffffff; }
+#toolbar #mode button[aria-pressed="true"]:disabled { opacity: 1; }
+body[data-mode="debug"] .for-profile, body[data-mode="profile"] :is(.for-debug, .view, #view-divider) { display: none !important; }
 #toolbar #program { width: 300px; }
 #toolbar #target { max-width: 260px; }
 #toolbar #arguments { flex: 0 1 200px; }

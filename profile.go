@@ -138,7 +138,7 @@ func (d *debugger) startProfile(program string, t *target, arguments []string, b
 			return err
 		}
 	}
-	ctx, b, err := d.beginBuild(message, language)
+	ctx, b, err := d.beginBuild(modeProfile, message, language)
 	if err != nil {
 		return err
 	}
@@ -189,7 +189,7 @@ func (d *debugger) startProfile(program string, t *target, arguments []string, b
 		}
 		d.endBuild(b)
 		d.update(func(st *debugState) {
-			*st = debugState{Status: "idle", Message: message, Output: st.Output, Language: st.Language, CanRepeat: short}
+			*st = debugState{Status: "idle", Mode: modeProfile, Message: message, Output: st.Output, Language: st.Language, CanRepeat: short}
 		})
 		close(b.done)
 	}()
@@ -456,7 +456,7 @@ func (d *debugger) repeatProfile() error {
 		return errors.New("there is no short program to repeat")
 	}
 	output := d.snapshot().Output
-	ctx, b, err := d.beginBuild(fmt.Sprintf("Repeating %s for %.0f s", filepath.Base(again.program), repeatTime.Seconds()), "")
+	ctx, b, err := d.beginBuild(modeProfile, fmt.Sprintf("Repeating %s for %.0f s", filepath.Base(again.program), repeatTime.Seconds()), "")
 	if err != nil {
 		return err
 	}
@@ -480,7 +480,7 @@ func (d *debugger) repeatProfile() error {
 		}
 		d.endBuild(b)
 		d.update(func(st *debugState) {
-			*st = debugState{Status: "idle", Message: message, Output: output, Language: st.Language, CanRepeat: true}
+			*st = debugState{Status: "idle", Mode: modeProfile, Message: message, Output: output, Language: st.Language, CanRepeat: true}
 		})
 		close(b.done)
 	}()

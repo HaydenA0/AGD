@@ -218,7 +218,7 @@ func cargoBuild(ctx context.Context, folder string, t target, print func(string)
 }
 
 // beginBuild reserves the debugger, which does one thing at a time.
-func (d *debugger) beginBuild(message, language string) (context.Context, *building, error) {
+func (d *debugger) beginBuild(mode, message, language string) (context.Context, *building, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &building{cancel: cancel, done: make(chan struct{})}
 	d.mu.Lock()
@@ -230,7 +230,7 @@ func (d *debugger) beginBuild(message, language string) (context.Context, *build
 	d.build = b
 	d.mu.Unlock()
 	d.update(func(st *debugState) {
-		*st = debugState{Status: "running", Message: message, Language: cmp.Or(language, st.Language)}
+		*st = debugState{Status: "running", Mode: mode, Message: message, Language: cmp.Or(language, st.Language)}
 	})
 	return ctx, b, nil
 }
@@ -266,7 +266,7 @@ func buildFailure(err error) string {
 // buildAndStart builds the target and then starts it like start. It returns
 // once the build runs; how that goes is part of the state.
 func (d *debugger) buildAndStart(t target, breakpoints map[string][]int, arguments ...string) error {
-	ctx, b, err := d.beginBuild("Building "+t.Label, languageRust)
+	ctx, b, err := d.beginBuild(modeDebug, "Building "+t.Label, languageRust)
 	if err != nil {
 		return err
 	}
@@ -291,7 +291,7 @@ func (d *debugger) buildAndStart(t target, breakpoints map[string][]int, argumen
 		d.endBuild(b)
 		if err != nil {
 			d.update(func(st *debugState) {
-				*st = debugState{Status: "idle", Message: message, Output: st.Output, Language: st.Language}
+				*st = debugState{Status: "idle", Mode: modeDebug, Message: message, Output: st.Output, Language: st.Language}
 			})
 		}
 	}()

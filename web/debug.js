@@ -65,6 +65,10 @@ async function startDebugUI(editor) {
   const languageSelect = document.getElementById("language");
   languageSelect.value = choices.language ?? "auto";
   let state = { status: "idle" };
+  // The mode, "debug" or "profile". Each has its own buttons and panels. Both
+  // keep what they have to show.
+  let mode = choices.mode ?? "debug";
+  choices.modes ??= {}; // by program
   let stop = 0; // the stop whose variables are on screen, 0 if none
   let depth = 0; // the call whose variables are on screen
   let skipTarget = null; // { path, line }, the yellow mark
@@ -73,7 +77,7 @@ async function startDebugUI(editor) {
   const times = editor.createDecorationsCollection(); // of the profile
   const profileButton = document.getElementById("profile");
   const repeatButton = document.getElementById("repeat");
-  const jump = setUpDefinitions(editor, (text) => { statusText.textContent = statusText.title = text ?? state.message ?? ""; }, () => history.close());
+  const jump = setUpDefinitions(editor, (text) => { statusText.textContent = statusText.title = text ?? message(); }, () => history.close());
   const hotspots = createHotspots(jump, () => threads.selection());
   const history = createHistory(jump);
   const threads = createThreads(jump, {
@@ -83,8 +87,9 @@ async function startDebugUI(editor) {
   });
   let shownProfile = null; // the times in the open file: { path, details, changed }
   const versions = createVersions(editor, jump, {
+    isVisible: () => mode === "profile",
     modelPath,
-    canTry: () => state.status === "idle" && Boolean(selectedTarget()),
+    canTry: () => mode === "profile" && state.status === "idle" && Boolean(selectedTarget()),
     hasProject: () => Boolean(selectedTarget()),
     showError: (text) => { statusText.textContent = statusText.title = text; },
     getProgram: () => ({ target: selectedTarget(), arguments: argumentsInput.value }),
@@ -98,6 +103,10 @@ async function startDebugUI(editor) {
   let tried = -1; // state.tried of what is on screen
   let profiles = null; // state.profiles of the one on screen
   let counted = 0;
+
+  // What the server says about the last run, if that was in this mode.
+  const isOwn = () => !state.mode || state.mode === mode;
+  const message = () => isOwn() ? state.message ?? "" : "";
 
   function modelPath() {
     const uri = editor.getModel()?.uri;
@@ -114,6 +123,7 @@ async function startDebugUI(editor) {
     const marks = (breakpoints[path] ?? []).filter((line) => line !== skipLine)
       .map((line) => dot(line, "breakpoint"));
     if (skipLine) marks.push(dot(skipLine, "breakpoint skip-target"));
+    if (mode !== "debug") marks.length = 0;
     if (path && state.status === "stopped" && state.path === path) {
       marks.push({
         range: new monaco.Range(state.line, 1, state.line, 1),
@@ -257,6 +267,11 @@ async function startDebugUI(editor) {
   // Shows the times behind the functions and the hot lines of the open file.
   // After a new profile it goes to the hottest line if this file has no times.
   async function showTimes(isNew = false) {
+    if (mode !== "profile") {
+      times.clear();
+      editor.updateOptions({ wordWrap: "off" });
+      return;
+    }
     const path = modelPath();
     const model = editor.getModel();
     let profile;
@@ -265,7 +280,7 @@ async function startDebugUI(editor) {
     } catch {
       return; // the connection's own message says what is wrong
     }
-    if (editor.getModel() !== model) return; // another file was opened meanwhile
+    if (editor.getModel() !== model || mode !== "profile") return; // changed meanwhile
     const { functions, lines, details, hottest, changed, average } = profile;
     shownProfile = { path, details, changed };
     const inFile = (t) => t.line <= model.getLineCount();
@@ -367,7 +382,7 @@ async function startDebugUI(editor) {
   editor.onMouseDown((event) => {
     const { GUTTER_GLYPH_MARGIN, GUTTER_LINE_NUMBERS } = monaco.editor.MouseTargetType;
     const path = modelPath();
-    if (!path || ![GUTTER_GLYPH_MARGIN, GUTTER_LINE_NUMBERS].includes(event.target.type)) return;
+    if (!path || mode !== "debug" || ![GUTTER_GLYPH_MARGIN, GUTTER_LINE_NUMBERS].includes(event.target.type)) return;
     const line = event.target.position.lineNumber;
     if (state.status === "stopped") {
       const same = skipTarget?.path === path && skipTarget.line === line;
@@ -508,6 +523,10 @@ async function startDebugUI(editor) {
 
   function showTargets() {
     const use = language() === "rust" && targets.length > 0;
+    if (benchmarkKey() !== modeKey && state.status === "idle") {
+      modeKey = benchmarkKey();
+      setMode(choices.modes[modeKey] ?? mode);
+    }
     targetSelect.hidden = !use;
     programInput.hidden = use;
     targetSelect.disabled = state.status !== "idle";
@@ -518,7 +537,7 @@ async function startDebugUI(editor) {
       benchmarkName.value = choices.benchmarks[benchmarkKey()] ?? "";
     }
     showBenchmarkButton.textContent = `Benchmark: ${benchmarkName.value.trim()}`;
-    showBenchmarkButton.hidden = !benchmarkName.value.trim() || state.status !== "idle";
+    showBenchmarkButton.hidden = mode !== "profile" || !benchmarkName.value.trim() || state.status !== "idle";
     if (argumentsInput.dataset.key !== argumentsKey()) {
       argumentsInput.dataset.key = argumentsKey();
       argumentsInput.value = choices.arguments[argumentsKey()] ?? "";
@@ -552,19 +571,50 @@ async function startDebugUI(editor) {
     showLanguage();
   };
 
+  const modeButtons = [...document.querySelectorAll("#mode button")];
+  let modeKey = null; // the program that the mode is for
+  function setMode(next) {
+    if (next === mode) return;
+    mode = next;
+    history.close();
+    showPanels();
+    threads.setVisible(showsProfile());
+    versions.show();
+    statusText.textContent = statusText.title = message();
+    draw();
+    if (profiles) showTimes();
+  }
+  for (const button of modeButtons) {
+    button.onclick = () => {
+      setMode(button.dataset.mode);
+      choices.mode = choices.modes[modeKey ?? benchmarkKey()] = mode;
+      save();
+      showTargets();
+    };
+  }
+  const showsProfile = () => state.profiles > 0 && mode === "profile";
+
   // Shows only what can be used now.
   let shownView = null; // the id of the open view
   let debugging = false; // stopped, or on the way to the next stop
   function showPanels() {
-    const idle = state.status === "idle", profiled = state.profiles > 0 && !debugging;
+    const idle = state.status === "idle", profiled = showsProfile();
+    document.body.dataset.mode = mode;
+    for (const button of modeButtons) {
+      button.setAttribute("aria-pressed", button.dataset.mode === mode);
+      button.disabled = !idle;
+      button.hidden = !idle && button.dataset.mode !== mode;
+    }
+    repeatButton.hidden = !state.canRepeat || mode !== "profile";
     document.body.dataset.status = state.status;
-    runButton.hidden = profileButton.hidden = !idle;
+    runButton.hidden = !idle || mode !== "debug";
+    profileButton.hidden = !idle || mode !== "profile";
     stopButton.hidden = idle;
     steps.hidden = !debugging;
     benchmarkLabel.hidden = !profiled || !idle || !hasRuns;
     historyButton.hidden = !profiled;
-    views.hidden = !debugging && shownView === null;
-    const hasOutput = Boolean(state.output) || !inputForm.hidden;
+    views.hidden = mode !== "debug" || !debugging && shownView === null;
+    const hasOutput = isOwn() && Boolean(state.output) || !inputForm.hidden;
     aside.classList.toggle("profiled", profiled);
     aside.classList.toggle("debugging", debugging);
     outputTitle.hidden = outputPanel.hidden = !hasOutput;
@@ -573,15 +623,15 @@ async function startDebugUI(editor) {
 
   function showState(next) {
     state = next;
+    if (state.status !== "idle" && state.mode) setMode(state.mode); // as another tab can have started it
     showLanguage();
     runButton.disabled = profileButton.disabled = state.status !== "idle";
-    repeatButton.hidden = !state.canRepeat;
     repeatButton.disabled = false;
     trackBox.disabled = state.status !== "idle";
     for (const button of resumeButtons) button.disabled = state.status !== "stopped";
     showInput();
     variables.setRunning(state.status === "running");
-    statusText.textContent = statusText.title = state.message;
+    statusText.textContent = statusText.title = message();
     if (outputPanel.textContent !== state.output) {
       outputPanel.textContent = state.output;
       outputPanel.scrollTop = outputPanel.scrollHeight;
@@ -590,7 +640,7 @@ async function startDebugUI(editor) {
     // While a program steps it is running for a moment, and nothing should flicker.
     debugging = state.status === "stopped" || state.status === "running" && stop !== 0;
     showPanels();
-    threads.setVisible(state.profiles > 0 && !debugging);
+    threads.setVisible(showsProfile());
     versions.setState(state);
     if (tried !== state.tried) {
       tried = state.tried;
